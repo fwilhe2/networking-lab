@@ -1,0 +1,25 @@
+# A switch with two hosts, two routers in a chain, a server at the far end.
+# Shows a segment (N members), explicit addresses, and static routes between routers.
+name = "chain"
+
+[nodes]
+pc1 = { kind = "host" }
+pc2 = { kind = "host" }
+r1  = { kind = "router", routes = ["10.20.3.0/24 via 10.20.2.2"] }
+r2  = { kind = "router", routes = ["10.20.1.0/24 via 10.20.2.1"] }
+srv = { kind = "host" }
+
+[[links]]
+name    = "office"
+kind    = "segment"
+subnet  = "10.20.1.0/24"
+members = ["pc1", "pc2", "r1"]
+
+[[links]]
+subnet  = "10.20.2.0/29"
+members = { r1 = "10.20.2.1", r2 = "10.20.2.2" }
+
+[[links]]
+name    = "dc"
+subnet  = "10.20.3.0/24"
+members = { r2 = "auto", srv = "10.20.3.80" }

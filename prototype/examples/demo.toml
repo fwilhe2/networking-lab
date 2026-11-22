@@ -1,0 +1,17 @@
+# Two hosts, one router between them. Static routing only: the router forwards,
+# each host's default route points at it. Addresses not written are allocated
+# (routers first, from .1 up), so this is the whole file.
+name = "demo"
+
+[nodes]
+pc1 = { kind = "host" }
+r1  = { kind = "router" }
+pc2 = { kind = "host" }
+
+[[links]]
+subnet  = "10.0.1.0/24"
+members = ["pc1", "r1"]
+
+[[links]]
+subnet  = "10.0.2.0/24"
+members = ["r1", "pc2"]
