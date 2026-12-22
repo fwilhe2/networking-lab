@@ -1,12 +1,1 @@
-_build/
-build/
-.flatpak-builder/
-repo/
-po/*.mo
-po/*.pot
-subprojects/*/
-!subprojects/*.wrap
-
-# Built packages (tools/build-deb.sh, tools/build-rpm.sh)
-dist/
 /target/

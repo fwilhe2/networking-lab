@@ -1,4 +1,0 @@
-#!/bin/sh
-# Run the prototype from anywhere: ./netlab-cli up examples/demo.toml
-here=$(dirname "$(readlink -f "$0")")
-exec env PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" python3 -m netlab "$@"
