@@ -3,7 +3,9 @@
 //! Runs a plan on a container engine and reports what is really there.
 
 pub mod engine;
+pub mod lab;
 pub mod render;
 
 pub use engine::{CommandObserver, Engine, EngineError, Output, Record};
+pub use lab::{Drift, Event, Foreign, Lab, Reach, Seen, SeenInterface, SeenNetwork, SeenNode, Watch, drift};
 pub use render::{Artifact, Flavor, Step, render};

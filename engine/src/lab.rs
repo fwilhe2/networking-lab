@@ -1,0 +1,886 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One lab on one engine.
+//!
+//! What is there is always asked of the engine, by label, and never remembered. That is what
+//! makes a lab started by an earlier run, or by the rendered script, or changed by hand, look
+//! exactly as it is.
+//!
+//! Every `pub fn` in `impl Lab` is a capability, and `cli/tests/parity.rs` fails unless the
+//! command line can reach it.
+
+use std::collections::{BTreeSet, HashMap};
+use std::io::{BufRead, BufReader, Write};
+use std::net::IpAddr;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ipnet::IpNet;
+use networking_lab_core::{Family, Kind, Plan, default_image};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::engine::{Engine, EngineError, QUICK, SLOW};
+use crate::render::{
+    FILE, LABEL_DIGEST, LABEL_KIND, LABEL_LAB, LABEL_LINK, LABEL_NODE, LABEL_SUBNETS, Role, Step,
+    container_name, network_name, node_digest, render, subnets_label,
+};
+
+type Result<T = ()> = std::result::Result<T, EngineError>;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SeenInterface {
+    pub name: String,
+    /// Without link-local addresses, which every IPv6 interface has.
+    pub addresses: Vec<IpNet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SeenNode {
+    pub name: String,
+    pub lab: String,
+    pub kind: String,
+    pub container: String,
+    /// The engine's own word.
+    pub status: String,
+    pub exit_code: i64,
+    pub image: String,
+    pub digest: String,
+    /// The engine's names of the networks it is attached to.
+    pub networks: BTreeSet<String>,
+    /// None when they cannot be asked for: it is not running, or its image has no `ip`.
+    pub interfaces: Option<Vec<SeenInterface>>,
+    /// The engine's `inspect`, untouched.
+    #[serde(skip)]
+    pub raw: Value,
+}
+
+impl SeenNode {
+    pub fn is_running(&self) -> bool {
+        self.status == "running"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SeenNetwork {
+    pub name: String,
+    pub lab: String,
+    pub link: String,
+    /// The subnets it was created for, as its label says.
+    pub subnets: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Seen {
+    pub nodes: Vec<SeenNode>,
+    pub networks: Vec<SeenNetwork>,
+}
+
+impl Seen {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.networks.is_empty()
+    }
+    pub fn node(&self, name: &str) -> Option<&SeenNode> {
+        self.nodes.iter().find(|n| n.name == name)
+    }
+}
+
+/// A difference between the plan and what is there. Reported, never repaired unasked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Drift {
+    /// The node or link concerned.
+    pub what: String,
+    pub message: String,
+}
+
+/// A container the lab did not make.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Foreign {
+    pub name: String,
+    pub image: String,
+    pub status: String,
+}
+
+/// Whether one node reaches another over one IP version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    pub from: String,
+    pub to: String,
+    pub family: Family,
+    pub address: IpAddr,
+    pub ok: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Event {
+    pub node: String,
+    /// `start`, `die`, `destroy`, … as the engine says it.
+    pub action: String,
+}
+
+/// Follows events until it is dropped.
+pub struct Watch {
+    child: Arc<Mutex<Child>>,
+}
+
+impl Watch {
+    /// Blocks until the engine stops sending events.
+    pub fn wait(&self) {
+        loop {
+            if !matches!(self.child.lock().unwrap().try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+pub struct Lab {
+    engine: Arc<Engine>,
+    name: String,
+}
+
+/// The project's own images and how to build them, in the order they build on each other.
+const IMAGES: [(Kind, &str); 2] = [
+    (Kind::Host, include_str!("../images/base/Containerfile")),
+    (Kind::Router, include_str!("../images/router/Containerfile")),
+];
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+impl Lab {
+    pub fn new(engine: Arc<Engine>, name: &str) -> Lab {
+        Lab { engine, name: name.to_string() }
+    }
+
+    /// The names of all labs on an engine.
+    pub fn list(engine: &Arc<Engine>) -> Result<Vec<String>> {
+        let any = Lab::new(engine.clone(), "");
+        let nodes = any.nodes(LABEL_LAB, false)?.into_iter().map(|n| n.lab);
+        let names: BTreeSet<_> = nodes.chain(any.networks(LABEL_LAB)?.into_iter().map(|n| n.lab)).collect();
+        Ok(names.into_iter().collect())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
+    fn selector(&self) -> String {
+        format!("{LABEL_LAB}={}", self.name)
+    }
+
+    /// Everything that carries this lab's label, whoever made it.
+    pub fn observe(&self) -> Result<Seen> {
+        Ok(Seen { nodes: self.nodes(&self.selector(), true)?, networks: self.networks(&self.selector())? })
+    }
+
+    fn inspect(&self, what: &str, list: &[&str], label: &str) -> Result<Vec<Value>> {
+        let filter = format!("label={label}");
+        let ids = self.engine.read(&strings(&[list, &["-q", "--filter", &filter]].concat()))?;
+        if ids.exit != 0 {
+            return Err(EngineError(format!("cannot list {what}s: {}", ids.stderr.trim())));
+        }
+        let ids: Vec<&str> = ids.stdout.split_whitespace().collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Something removed in between makes this fail, but the rest is still printed.
+        let out = self.engine.read(&strings(&[&[what, "inspect"], &ids[..]].concat()))?;
+        serde_json::from_str(&out.stdout)
+            .map_err(|e| EngineError(format!("cannot read what the engine says about a {what}: {e}")))
+    }
+
+    fn nodes(&self, label: &str, with_addresses: bool) -> Result<Vec<SeenNode>> {
+        let list = self.inspect("container", &["ps", "-a"], label)?;
+        let mut nodes: Vec<SeenNode> = list.into_iter().map(seen_node).collect();
+        if with_addresses {
+            thread::scope(|s| {
+                for n in nodes.iter_mut().filter(|n| n.is_running()) {
+                    s.spawn(|| n.interfaces = self.interfaces(&n.container));
+                }
+            });
+        }
+        nodes.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(nodes)
+    }
+
+    fn interfaces(&self, container: &str) -> Option<Vec<SeenInterface>> {
+        let out = self.engine.read(&strings(&["exec", container, "ip", "-j", "addr"])).ok()?;
+        let list: Vec<Value> = serde_json::from_str(&out.stdout).ok()?;
+        let read = |i: &Value| SeenInterface {
+            name: text(&i["ifname"]),
+            addresses: i["addr_info"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|a| a["scope"] == "global")
+                .filter_map(|a| {
+                    IpNet::new(a["local"].as_str()?.parse().ok()?, a["prefixlen"].as_u64()? as u8).ok()
+                })
+                .collect(),
+        };
+        Some(list.iter().map(read).filter(|i| i.name != "lo").collect())
+    }
+
+    fn networks(&self, label: &str) -> Result<Vec<SeenNetwork>> {
+        let list = self.inspect("network", &["network", "ls"], label)?;
+        let mut networks: Vec<_> = list
+            .iter()
+            .map(|n| {
+                // podman writes `name` and `labels`, docker `Name` and `Labels`.
+                let get =
+                    |low: &str, high: &str| if n[low].is_null() { n[high].clone() } else { n[low].clone() };
+                let labels = get("labels", "Labels");
+                SeenNetwork {
+                    name: text(&get("name", "Name")),
+                    lab: text(&labels[LABEL_LAB]),
+                    link: text(&labels[LABEL_LINK]),
+                    subnets: text(&labels[LABEL_SUBNETS]),
+                }
+            })
+            .collect();
+        networks.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(networks)
+    }
+
+    /// Containers the lab did not make, for a view of everything on the engine.
+    pub fn foreign(&self) -> Result<Vec<Foreign>> {
+        let format = "{{.Names}}\t{{.Image}}\t{{.Status}}";
+        let all = self.engine.read(&strings(&["ps", "-a", "--format", format]))?;
+        let ours = format!("label={}", self.selector());
+        let ours = self.engine.read(&strings(&["ps", "-a", "--filter", &ours, "--format", format]))?;
+        let ours: Vec<&str> = ours.stdout.lines().collect();
+        let read = |line: &str| {
+            let mut fields = line.split('\t').map(str::to_string);
+            Some(Foreign { name: fields.next()?, image: fields.next()?, status: fields.next()? })
+        };
+        Ok(all.stdout.lines().filter(|l| !ours.contains(l)).filter_map(read).collect())
+    }
+
+    /// Makes what is missing and starts what has stopped. What is running stays as it is, even
+    /// where it differs from the plan: [`drift`] tells, and [`Lab::recreate`] acts.
+    pub fn up(&self, plan: &Plan) -> Result {
+        self.bring_up(plan, &self.observe()?)
+    }
+
+    /// Removes nodes and makes them again from the plan. No names means the whole lab.
+    pub fn recreate(&self, plan: &Plan, nodes: &[String]) -> Result {
+        if let Some(n) = nodes.iter().find(|n| plan.node(n).is_none()) {
+            return Err(EngineError(format!("no node called {n} in the topology")));
+        }
+        self.check_plan(plan)?;
+        if nodes.is_empty() {
+            self.down()?;
+            return self.bring_up(plan, &Seen::default());
+        }
+        let mut seen = self.observe()?;
+        for n in seen.nodes.iter().filter(|n| nodes.contains(&n.name)) {
+            self.engine.run(&strings(&["rm", "-f", &n.container]), QUICK)?;
+        }
+        seen.nodes.retain(|n| !nodes.contains(&n.name));
+        self.bring_up(plan, &seen)
+    }
+
+    fn check_plan(&self, plan: &Plan) -> Result<Vec<Step>> {
+        let artifact = render(plan, self.engine.flavor());
+        let problems: Vec<_> = plan.diagnostics.iter().chain(&artifact.diagnostics).collect();
+        if plan.is_ok() && artifact.is_ok() {
+            return Ok(artifact.steps);
+        }
+        let list: Vec<_> = problems.iter().map(|d| d.to_string()).collect();
+        Err(EngineError(format!("this topology cannot run on {}\n{}", self.engine.name(), list.join("\n"))))
+    }
+
+    fn bring_up(&self, plan: &Plan, seen: &Seen) -> Result {
+        let steps = self.check_plan(plan)?;
+        let has_network = |name: &str| seen.networks.iter().any(|n| n.name == name);
+        let find = |name: &str| seen.nodes.iter().find(|n| n.container == name);
+
+        // All the refusals come before the first change.
+        for step in &steps {
+            let (what, name) = match &step.role {
+                Role::CreateNetwork(n) if !has_network(n) => ("network", n),
+                Role::CreateContainer(c) if find(c).is_none() => ("container", c),
+                _ => continue,
+            };
+            if self.engine.read(&strings(&[what, "inspect", name]))?.exit == 0 {
+                return Err(EngineError(format!(
+                    "a {what} called {name} already exists and is not part of this lab, so it is left alone; \
+                     rename or remove it"
+                )));
+            }
+        }
+        for (kind, _) in IMAGES {
+            let image = default_image(kind);
+            if plan.nodes.iter().any(|n| n.image == image) && !self.has_image(image)? {
+                self.build(image)?;
+            }
+        }
+
+        for step in &steps {
+            let run = match &step.role {
+                Role::CreateNetwork(n) => !has_network(n),
+                Role::CreateContainer(c) | Role::Prepare(c) => find(c).is_none(),
+                Role::Start(c) | Role::Configure(c) => find(c).is_none_or(|n| !n.is_running()),
+            };
+            if run {
+                self.run(step)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&self, step: &Step) -> Result {
+        // Creating a container may pull its image.
+        let timeout = if matches!(step.role, Role::CreateContainer(_)) { SLOW } else { QUICK };
+        let Some(content) = &step.content else {
+            return self.engine.run(&step.args, timeout).map(|_| ());
+        };
+        let io = |e: std::io::Error| EngineError(format!("cannot write a temporary file: {e}"));
+        let mut file = tempfile::NamedTempFile::new().map_err(io)?;
+        file.write_all(content.as_bytes()).map_err(io)?;
+        // Temporary files are private, but FRR reads its configuration as its own user.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file().set_permissions(std::fs::Permissions::from_mode(0o644)).map_err(io)?;
+        }
+        let path = file.path().to_string_lossy().into_owned();
+        let args: Vec<_> =
+            step.args.iter().map(|a| if a == FILE { path.clone() } else { a.clone() }).collect();
+        self.engine.run(&args, timeout).map(|_| ())
+    }
+
+    fn has_image(&self, image: &str) -> Result<bool> {
+        Ok(self.engine.read(&strings(&["image", "inspect", image]))?.exit == 0)
+    }
+
+    /// Builds one of the project's images, and first those it is based on if they are missing.
+    pub fn build(&self, image: &str) -> Result {
+        let Some(at) = IMAGES.iter().position(|(k, _)| default_image(*k) == image) else {
+            let ours: Vec<_> = IMAGES.iter().map(|(k, _)| default_image(*k)).collect();
+            return Err(EngineError(format!(
+                "{image} is not one of the project's images: {}",
+                ours.join(", ")
+            )));
+        };
+        if at > 0 && !self.has_image(default_image(IMAGES[0].0))? {
+            self.build(default_image(IMAGES[0].0))?;
+        }
+        let io = |e: std::io::Error| EngineError(format!("cannot write the Containerfile: {e}"));
+        let dir = tempfile::tempdir().map_err(io)?;
+        let file = dir.path().join("Containerfile");
+        std::fs::write(&file, IMAGES[at].1).map_err(io)?;
+        let (file, dir) = (file.to_string_lossy(), dir.path().to_string_lossy());
+        self.engine.run_streaming(&strings(&["build", "-t", image, "-f", &file, &dir]))
+    }
+
+    /// Removes everything that carries the lab's label. Ask first: this is not undone.
+    pub fn down(&self) -> Result {
+        for n in self.nodes(&self.selector(), false)? {
+            self.engine.run(&strings(&["rm", "-f", &n.container]), QUICK)?;
+        }
+        for n in self.networks(&self.selector())? {
+            self.engine.run(&strings(&["network", "rm", &n.name]), QUICK)?;
+        }
+        Ok(())
+    }
+
+    /// Pings from every node to every other, over each IP version both have, until all answer
+    /// or `patience` runs out. Routing protocols need a moment.
+    pub fn check(&self, plan: &Plan, patience: Duration) -> Result<Vec<Reach>> {
+        let mut all = Vec::new();
+        for from in &plan.nodes {
+            for to in plan.nodes.iter().filter(|n| n.name != from.name) {
+                for family in Family::ALL {
+                    if let (Some(_), Some(address)) = (from.address(family), to.address(family)) {
+                        let (from, to) = (from.name.clone(), to.name.clone());
+                        all.push(Reach { from, to, family, address, ok: false });
+                    }
+                }
+            }
+        }
+        let deadline = Instant::now() + patience;
+        loop {
+            let mut targets: HashMap<&str, Vec<String>> = HashMap::new();
+            for r in all.iter().filter(|r| !r.ok) {
+                targets.entry(&r.from).or_default().push(r.address.to_string());
+            }
+            let answers: Vec<Result<(String, String)>> = thread::scope(|s| {
+                let ping = |(from, to): (&str, Vec<String>)| {
+                    let script = format!(
+                        "for a in {}; do (ping -n -c1 -W1 $a >/dev/null 2>&1 && echo ok $a) & done; wait",
+                        to.join(" ")
+                    );
+                    let container = container_name(&self.name, from);
+                    let out = self.engine.read(&strings(&["exec", &container, "sh", "-c", &script]))?;
+                    if out.exit != 0 {
+                        return Err(EngineError(format!("cannot ping from {from}: {}", out.stderr.trim())));
+                    }
+                    Ok((from.to_string(), out.stdout))
+                };
+                let threads: Vec<_> = targets.into_iter().map(|t| s.spawn(move || ping(t))).collect();
+                threads.into_iter().map(|t| t.join().expect("pinging does not panic")).collect()
+            });
+            for answer in answers {
+                let (from, out) = answer?;
+                for r in all.iter_mut().filter(|r| r.from == from) {
+                    r.ok |= out.lines().any(|l| l.strip_prefix("ok ") == Some(&r.address.to_string()));
+                }
+            }
+            if all.iter().all(|r| r.ok) || Instant::now() >= deadline {
+                return Ok(all);
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Calls back, on another thread, whenever a node starts, stops or disappears.
+    pub fn watch(&self, mut tell: impl FnMut(Event) + Send + 'static) -> Result<Watch> {
+        let label = format!("label={}", self.selector());
+        let mut child = Command::new(self.engine.program())
+            .args(["events", "--filter", "type=container", "--filter", &label, "--format", "json"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| EngineError(format!("cannot follow events: {e}")))?;
+        let lines = BufReader::new(child.stdout.take().expect("piped"));
+        thread::spawn(move || {
+            lines.lines().map_while(|l| l.ok()).filter_map(|l| parse_event(&l)).for_each(&mut tell);
+        });
+        Ok(Watch { child: Arc::new(Mutex::new(child)) })
+    }
+
+    fn container(&self, node: &str) -> Result<SeenNode> {
+        let nodes = self.nodes(&self.selector(), false)?;
+        nodes.into_iter().find(|n| n.name == node || n.container == node).ok_or_else(|| {
+            EngineError(format!("no node called {node} in lab {} on {}", self.name, self.engine.name()))
+        })
+    }
+
+    /// Everything the engine knows about a node, unchanged.
+    pub fn inspect_node(&self, node: &str) -> Result<Value> {
+        Ok(self.container(node)?.raw)
+    }
+
+    /// What to run for a terminal on a node, or for a command there. The shell runs it, because
+    /// a terminal belongs to the shell.
+    pub fn exec_command(&self, node: &str, command: &[String], terminal: bool) -> Result<Vec<String>> {
+        let n = self.container(node)?;
+        let program = self.engine.program().to_string_lossy().into_owned();
+        let flag = if terminal { "-it" } else { "-i" };
+        let default = if n.kind == Kind::Router.id() { "vtysh" } else { "bash" };
+        let mut argv = vec![program, "exec".into(), flag.into(), n.container];
+        match command {
+            [] => argv.push(default.into()),
+            _ => argv.extend_from_slice(command),
+        }
+        Ok(argv)
+    }
+
+    /// What to run to see a node's output.
+    pub fn logs_command(&self, node: &str, follow: bool) -> Result<Vec<String>> {
+        let n = self.container(node)?;
+        let mut argv = vec![self.engine.program().to_string_lossy().into_owned(), "logs".into()];
+        if follow {
+            argv.push("-f".into());
+        }
+        argv.push(n.container);
+        Ok(argv)
+    }
+}
+
+fn seen_node(raw: Value) -> SeenNode {
+    let labels = &raw["Config"]["Labels"];
+    let networks = raw["NetworkSettings"]["Networks"].as_object();
+    SeenNode {
+        name: text(&labels[LABEL_NODE]),
+        lab: text(&labels[LABEL_LAB]),
+        kind: text(&labels[LABEL_KIND]),
+        digest: text(&labels[LABEL_DIGEST]),
+        // Docker writes a slash in front.
+        container: text(&raw["Name"]).trim_start_matches('/').to_string(),
+        status: text(&raw["State"]["Status"]),
+        exit_code: raw["State"]["ExitCode"].as_i64().unwrap_or_default(),
+        image: text(&raw["Config"]["Image"]),
+        networks: networks.map(|n| n.keys().cloned().collect()).unwrap_or_default(),
+        interfaces: None,
+        raw,
+    }
+}
+
+/// None for what is not about a node starting or stopping, our own questions included.
+fn parse_event(line: &str) -> Option<Event> {
+    let e: Value = serde_json::from_str(line).ok()?;
+    let action = [&e["Action"], &e["Status"], &e["status"]].into_iter().find_map(|a| a.as_str())?;
+    if action.starts_with("exec") || action.starts_with("health") {
+        return None;
+    }
+    let node =
+        [&e["Actor"]["Attributes"], &e["Attributes"]].into_iter().find_map(|a| a[LABEL_NODE].as_str())?;
+    Some(Event { node: node.to_string(), action: action.to_string() })
+}
+
+/// Where reality differs from the plan.
+pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
+    let mut out = Vec::new();
+    let mut say = |what: &str, message: String| out.push(Drift { what: what.to_string(), message });
+
+    for net in &plan.networks {
+        let name = network_name(&plan.lab, &net.name);
+        match seen.networks.iter().find(|n| n.name == name) {
+            None => say(&net.name, "not there".into()),
+            Some(n) if n.subnets != subnets_label(net) => {
+                say(&net.name, format!("made for {}, the topology says {}", n.subnets, subnets_label(net)));
+            }
+            Some(_) => {}
+        }
+    }
+    for net in &seen.networks {
+        if !plan.networks.iter().any(|n| network_name(&plan.lab, &n.name) == net.name) {
+            say(&net.link, "is there but not in the topology".into());
+        }
+    }
+
+    for node in &plan.nodes {
+        let what = &node.name;
+        let Some(n) = seen.node(what) else {
+            say(what, "not there".into());
+            continue;
+        };
+        if !n.is_running() {
+            say(what, format!("{} ({})", n.status, n.exit_code));
+        }
+        if n.digest != node_digest(node) {
+            say(what, "the topology has changed since it was made".into());
+        }
+        if n.image != node.image && !n.image.ends_with(&format!("/{}", node.image)) {
+            say(what, format!("runs {}, the topology says {}", n.image, node.image));
+        }
+        let wanted: BTreeSet<_> = node.interfaces.iter().map(|i| network_name(&plan.lab, &i.link)).collect();
+        for missing in wanted.difference(&n.networks) {
+            say(what, format!("not attached to {missing}"));
+        }
+        for extra in n.networks.difference(&wanted).filter(|n| *n != "none") {
+            say(what, format!("attached to {extra}, which the topology does not say"));
+        }
+        let Some(interfaces) = &n.interfaces else { continue };
+        for i in &node.interfaces {
+            let none = Vec::new();
+            let has = interfaces.iter().find(|s| s.name == i.name).map_or(&none, |s| &s.addresses);
+            for family in Family::ALL {
+                let there: Vec<_> = has.iter().filter(|a| Family::of_net(**a) == family).collect();
+                let list = there.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" and ");
+                match i.address(family) {
+                    Some(a) if there.contains(&&a) => {}
+                    Some(a) if there.is_empty() => say(what, format!("{} lost its address {a}", i.name)),
+                    Some(a) => say(what, format!("{} has {list}, the plan says {a}", i.name)),
+                    None if there.is_empty() => {}
+                    None => say(what, format!("{} has {list}, the plan says no {family}", i.name)),
+                }
+            }
+        }
+    }
+    for n in &seen.nodes {
+        if plan.node(&n.name).is_none() {
+            say(&n.name, format!("is {} but not in the topology", n.status));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::tests::stub;
+    use networking_lab_core::plan;
+    use std::path::Path;
+
+    const DEMO: &str = include_str!("../../examples/demo.toml");
+
+    fn demo() -> Plan {
+        plan(&DEMO.parse().unwrap())
+    }
+
+    /// An engine that answers from files in `dir`, and writes what it is asked to `calls`.
+    fn lab(dir: &Path) -> Lab {
+        let body = r#"
+            d=$(dirname "$0"); echo "$*" >> "$d/calls"
+            case "$1 $2" in
+              "ps "*) cat "$d/ps" 2>/dev/null || true ;;
+              "network ls") cat "$d/networks" 2>/dev/null || true ;;
+              "container inspect") cat "$d/$3.json" 2>/dev/null || { [ -f "$d/exists" ] && grep -qx "$3" "$d/exists"; } ;;
+              "network inspect") grep -qsx "$3" "$d/networks" && cat "$d/networks.json" || { [ -f "$d/exists" ] && grep -qx "$3" "$d/exists"; } ;;
+              "image inspect") [ ! -f "$d/noimage" ] || grep -qsx "$3" "$d/built" ;;
+              "build "*) echo "$3" >> "$d/built" ;;
+              "cp "*) cat "$2" >> "$d/copied" ;;
+              "exec "*) cat "$d/$2.exec" 2>/dev/null; [ ! -f "$d/$2.fails" ] ;;
+              "events "*) cat "$d/events"; sleep 20 ;;
+            esac"#;
+        let engine = Engine::at(&stub(dir, "podman", body), None).unwrap();
+        Lab::new(Arc::new(engine), "demo")
+    }
+
+    fn calls(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("calls")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    fn changes(dir: &Path) -> Vec<String> {
+        let reads = ["ps ", "network ls", "network inspect", "container inspect", "image inspect"];
+        calls(dir).into_iter().filter(|c| !reads.iter().any(|r| c.starts_with(r))).collect()
+    }
+
+    /// Writes what the engine would say about demo-r1, in podman's or docker's spelling.
+    fn put_r1(dir: &Path, status: &str, digest: &str) {
+        let json = serde_json::json!([{
+            "Id": "abc", "Name": "/demo-r1",
+            "Config": { "Image": "docker.io/library/networking-lab-router:trixie", "Labels": {
+                LABEL_LAB: "demo", LABEL_NODE: "r1", LABEL_KIND: "router", LABEL_DIGEST: digest } },
+            "State": { "Status": status, "ExitCode": 137 },
+            "NetworkSettings": { "Networks": { "demo-pc1-r1": {}, "demo-r1-pc2": {} } }
+        }]);
+        std::fs::write(dir.join("abc.json"), json.to_string()).unwrap();
+        std::fs::write(dir.join("ps"), "abc\n").unwrap();
+        std::fs::write(
+            dir.join("demo-r1.exec"),
+            r#"[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8,"scope":"host"}]},
+                {"ifname":"eth0","addr_info":[{"family":"inet","local":"10.0.1.1","prefixlen":24,"scope":"global"},
+                 {"family":"inet6","local":"2001:db8:1::1","prefixlen":64,"scope":"global"},
+                 {"family":"inet6","local":"fe80::1","prefixlen":64,"scope":"link"}]},
+                {"ifname":"eth1","addr_info":[{"family":"inet","local":"10.0.2.9","prefixlen":24,"scope":"global"},
+                 {"family":"inet6","local":"2001:db8:2::1","prefixlen":64,"scope":"global"}]}]"#,
+        )
+        .unwrap();
+    }
+
+    fn put_network(dir: &Path, link: &str, subnets: &str, podman: bool) {
+        let labels = serde_json::json!({ LABEL_LAB: "demo", LABEL_LINK: link, LABEL_SUBNETS: subnets });
+        let mut one = serde_json::Map::new();
+        let (name, key) = if podman { ("name", "labels") } else { ("Name", "Labels") };
+        one.insert(name.into(), format!("demo-{link}").into());
+        one.insert(key.into(), labels);
+        let file = dir.join("networks.json");
+        let mut all: Vec<Value> =
+            std::fs::read_to_string(&file).map(|t| serde_json::from_str(&t).unwrap()).unwrap_or_default();
+        all.push(one.into());
+        std::fs::write(file, serde_json::to_string(&all).unwrap()).unwrap();
+        let mut ids = std::fs::read_to_string(dir.join("networks")).unwrap_or_default();
+        ids += &format!("{link}\n");
+        std::fs::write(dir.join("networks"), ids).unwrap();
+    }
+
+    fn drift_text(plan: &Plan, seen: &Seen) -> String {
+        drift(plan, seen).iter().map(|d| format!("{}: {}", d.what, d.message)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn what_is_there_is_read_in_either_engines_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "pc1-r1", "10.0.1.0/24", true);
+        put_network(dir.path(), "r1-pc2", "10.0.2.0/24", false);
+        let seen = lab(dir.path()).observe().unwrap();
+        let r1 = seen.node("r1").unwrap();
+        assert_eq!((r1.container.as_str(), r1.kind.as_str(), r1.is_running()), ("demo-r1", "router", true));
+        let interfaces = r1.interfaces.as_ref().unwrap();
+        assert_eq!(interfaces.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["eth0", "eth1"]);
+        assert_eq!(interfaces[0].addresses.len(), 2, "no link-local address");
+        assert_eq!(seen.networks.iter().map(|n| n.link.as_str()).collect::<Vec<_>>(), ["pc1-r1", "r1-pc2"]);
+    }
+
+    #[test]
+    fn drift_names_each_difference() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = demo();
+        put_r1(dir.path(), "running", &node_digest(p.node("r1").unwrap()));
+        put_network(dir.path(), "pc1-r1", "10.99.0.0/24", true);
+        let l = lab(dir.path());
+        let text = drift_text(&p, &l.observe().unwrap());
+        assert!(text.contains("pc1: not there"), "{text}");
+        assert!(text.contains("r1: eth1 has 10.0.2.9/24, the plan says 10.0.2.1/24"), "{text}");
+        assert!(text.contains("pc1-r1: made for 10.99.0.0/24"), "{text}");
+        assert!(text.contains("r1-pc2: not there"), "{text}");
+        assert!(
+            !text.contains("image") && !text.contains("eth0") && !text.contains("r1: the topology"),
+            "{text}"
+        );
+
+        put_r1(dir.path(), "exited", "old");
+        let text = drift_text(&p, &l.observe().unwrap());
+        assert!(text.contains("r1: exited (137)"), "{text}");
+        assert!(text.contains("r1: the topology has changed since it was made"), "{text}");
+    }
+
+    #[test]
+    fn a_node_nobody_planned_is_drift_too() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let p = plan(&"name='demo'\n[nodes]\npc1={}".parse().unwrap());
+        let text = drift_text(&p, &lab(dir.path()).observe().unwrap());
+        assert!(text.contains("r1: is running but not in the topology"), "{text}");
+    }
+
+    #[test]
+    fn up_runs_the_rendered_steps_and_copies_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = plan(&include_str!("../../examples/ospf.toml").parse().unwrap());
+        let mut l = lab(dir.path());
+        l.name = "ospf".into();
+        l.up(&p).unwrap();
+        let done = changes(dir.path());
+        let art = render(&p, crate::Flavor::Podman);
+        assert_eq!(done.len(), art.steps.len());
+        assert!(std::fs::read_to_string(dir.path().join("copied")).unwrap().contains("router ospf6"));
+    }
+
+    #[test]
+    fn up_leaves_a_running_node_alone_and_revives_a_stopped_one() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "pc1-r1", "10.0.1.0/24", true);
+        let l = lab(dir.path());
+        l.up(&demo()).unwrap();
+        let done = changes(dir.path());
+        assert!(
+            !done.iter().any(|c| c.split(' ').any(|w| w == "demo-r1") && !c.contains("ip -j")),
+            "{done:#?}"
+        );
+        assert!(!done.iter().any(|c| c.starts_with("network create") && c.ends_with("demo-pc1-r1")));
+        assert!(done.iter().any(|c| c.starts_with("create --name demo-pc1")));
+
+        put_r1(dir.path(), "exited", "x");
+        std::fs::remove_file(dir.path().join("calls")).unwrap();
+        l.up(&demo()).unwrap();
+        let done = changes(dir.path());
+        assert!(done.contains(&"start demo-r1".to_string()), "{done:#?}");
+        assert!(!done.iter().any(|c| c.starts_with("create --name demo-r1")));
+    }
+
+    #[test]
+    fn up_refuses_a_name_someone_else_uses_before_touching_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("exists"), "demo-pc2\n").unwrap();
+        let err = lab(dir.path()).up(&demo()).unwrap_err().to_string();
+        assert!(err.contains("demo-pc2") && err.contains("not part of this lab"), "{err}");
+        assert!(changes(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn missing_project_images_are_built_base_first() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("noimage"), "").unwrap();
+        lab(dir.path()).up(&demo()).unwrap();
+        let builds: Vec<_> = changes(dir.path()).into_iter().filter(|c| c.starts_with("build")).collect();
+        assert_eq!(builds.len(), 2, "{builds:?}");
+        assert!(
+            builds[0].contains("networking-lab-base:trixie")
+                && builds[1].contains("networking-lab-router:trixie")
+        );
+    }
+
+    #[test]
+    fn recreate_replaces_only_the_named_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        // The stub never forgets a container, so what is made again is checked by the removal
+        // and by nothing else being removed.
+        lab(dir.path()).recreate(&demo(), &["r1".into()]).unwrap();
+        let removed: Vec<_> = changes(dir.path()).into_iter().filter(|c| c.starts_with("rm")).collect();
+        assert_eq!(removed, ["rm -f demo-r1"]);
+        assert!(changes(dir.path()).iter().any(|c| c.starts_with("create --name demo-r1")));
+        assert!(lab(tempfile::tempdir().unwrap().path()).recreate(&demo(), &["zz".into()]).is_err());
+    }
+
+    #[test]
+    fn down_removes_what_carries_the_label_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "pc1-r1", "", true);
+        lab(dir.path()).down().unwrap();
+        let done: Vec<_> = changes(dir.path()).into_iter().filter(|c| !c.starts_with("exec")).collect();
+        assert_eq!(done, ["rm -f demo-r1", "network rm demo-pc1-r1"]);
+        assert!(
+            calls(dir.path())
+                .iter()
+                .any(|c| c.starts_with("ps") && c.contains(&format!("label={LABEL_LAB}=demo")))
+        );
+    }
+
+    #[test]
+    fn check_pings_each_shared_family_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["pc1", "r1", "pc2"] {
+            std::fs::write(dir.path().join(format!("demo-{n}.exec")), "ok 10.0.1.1\nok 2001:db8:1::1\n")
+                .unwrap();
+        }
+        let reach = lab(dir.path()).check(&demo(), Duration::ZERO).unwrap();
+        assert_eq!(reach.len(), 12, "three nodes, two peers each, two families");
+        let to = |from: &str, family| {
+            reach.iter().find(|r| r.from == from && r.to == "r1" && r.family == family).unwrap()
+        };
+        assert!(to("pc1", Family::V4).ok && to("pc1", Family::V6).ok);
+        assert!(!reach.iter().any(|r| r.to == "pc2" && r.ok));
+    }
+
+    #[test]
+    fn events_are_read_in_either_engines_spelling() {
+        let podman = format!(
+            r#"{{"Name":"demo-r1","Status":"died","Type":"container","Attributes":{{"{LABEL_NODE}":"r1"}}}}"#
+        );
+        let docker = format!(
+            r#"{{"status":"die","Action":"die","Type":"container","Actor":{{"Attributes":{{"{LABEL_NODE}":"r1"}}}}}}"#
+        );
+        assert_eq!(parse_event(&podman), Some(Event { node: "r1".into(), action: "died".into() }));
+        assert_eq!(parse_event(&docker), Some(Event { node: "r1".into(), action: "die".into() }));
+        let ours = docker.replace("die", "exec_start: ip -j addr");
+        assert_eq!(parse_event(&ours), None, "asking a node something is not news");
+        assert_eq!(parse_event(&podman.replace("died", "exec_died")), None);
+        assert_eq!(parse_event("nonsense"), None);
+    }
+
+    #[test]
+    fn watch_delivers_events_and_stops_when_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = format!(r#"{{"Name":"demo-r1","Status":"start","Attributes":{{"{LABEL_NODE}":"r1"}}}}"#);
+        std::fs::write(dir.path().join("events"), format!("{line}\n")).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let start = Instant::now();
+        let watch = lab(dir.path()).watch(move |e| send.send(e).unwrap()).unwrap();
+        assert_eq!(receive.recv_timeout(Duration::from_secs(5)).unwrap().action, "start");
+        drop(watch);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_terminal_on_a_router_is_vtysh() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let l = lab(dir.path());
+        assert_eq!(l.exec_command("r1", &[], true).unwrap()[1..], ["exec", "-it", "demo-r1", "vtysh"]);
+        let asked = l.exec_command("r1", &["ip".into(), "a".into()], false).unwrap();
+        assert_eq!(asked[1..], ["exec", "-i", "demo-r1", "ip", "a"]);
+        assert!(l.exec_command("zz", &[], true).unwrap_err().to_string().contains("no node called zz"));
+        assert_eq!(l.logs_command("r1", true).unwrap()[1..], ["logs", "-f", "demo-r1"]);
+    }
+}
