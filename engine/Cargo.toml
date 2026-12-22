@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 networking-lab-core.workspace = true
 ipnet.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

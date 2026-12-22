@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Stands in for a container engine in unit tests, which link to it as `podman` or `docker` and
+# put what it should do in a file next to the link. It is never written while tests run, because
+# executing a file that is open for writing anywhere fails with "text file busy".
+. "$0.body"
