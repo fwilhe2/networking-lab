@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "networking-lab-cli"
+description = "The command line shell of Networking Lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "networking-lab"
+path = "src/main.rs"
+
+[dependencies]
+networking-lab-core.workspace = true
+networking-lab-engine.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

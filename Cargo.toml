@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+members = ["core", "engine", "cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/fwilhe2/networking-lab"
+publish = false
+
+# One version of each dependency for the whole workspace, so two shells cannot drift apart.
+[workspace.dependencies]
+networking-lab-core = { path = "core" }
+networking-lab-engine = { path = "engine" }
+
+ipnet = { version = "2", features = ["serde"] }
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# Edits the topology file in place, keeping the comments and layout a person wrote.
+toml_edit = { version = "0.25", features = ["serde"] }
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

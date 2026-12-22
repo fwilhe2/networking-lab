@@ -9,3 +9,4 @@ subprojects/*/
 
 # Built packages (tools/build-deb.sh, tools/build-rpm.sh)
 dist/
+/target/

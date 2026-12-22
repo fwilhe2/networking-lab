@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "networking-lab-core"
+description = "Topology, addressing and planning: every rule, no I/O, no engine, no UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+ipnet.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true

@@ -1,9 +1,12 @@
 name: CI
 
+# The Vala application, until the Rust rebuild replaces it: only when its own files change.
 on:
   push:
     branches: [main]
+    paths: &vala [src/**, data/**, tests/**, po/**, tools/**, debian/**, meson.build, "*.spec", Containerfile]
   pull_request:
+    paths: *vala
   workflow_dispatch:
 
 concurrency:
