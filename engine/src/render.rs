@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Plan to engine commands, in the docker command line dialect. Pure: runs nothing.
+//!
+//! The result is what `render` prints as a script and what `up` runs, so a person can read it,
+//! change it and run it without this program.
+//!
+//! What is known about the engines, all checked on podman 6.2 and docker 29.10:
+//!
+//! - An engine network keeps one address of each subnet for its own gateway. Docker's *isolated*
+//!   gateway mode (28 and later) does without on an internal network. Podman cannot, but it can
+//!   make a network with no addressing at all, and then the lab sets addresses itself. That is
+//!   done only where the gateway would be in the way.
+//! - Podman quietly adds an IPv4 subnet to a network created with only an IPv6 one.
+//! - Docker refuses to assign the all-zeros address of an IPv6 subnet, which /127 needs.
+//! - Podman refuses a subnet that any interface on the host already uses, docker's included.
+
+use std::collections::HashSet;
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+use networking_lab_core::{Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, Via};
+
+pub const LABEL_LAB: &str = "io.github.fwilhe2.networking-lab.lab";
+pub const LABEL_NODE: &str = "io.github.fwilhe2.networking-lab.node";
+pub const LABEL_KIND: &str = "io.github.fwilhe2.networking-lab.kind";
+pub const LABEL_LINK: &str = "io.github.fwilhe2.networking-lab.link";
+pub const LABEL_SUBNETS: &str = "io.github.fwilhe2.networking-lab.subnets";
+/// A digest of everything the topology said about the node when it was created.
+pub const LABEL_DIGEST: &str = "io.github.fwilhe2.networking-lab.digest";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    Podman,
+    Docker,
+    /// Never tried on a real nerdctl.
+    Nerdctl,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    CreateNetwork(String),
+    CreateContainer(String),
+    /// Puts something in a container before it starts.
+    Prepare(String),
+    Start(String),
+    /// Sets something that is gone when the container stops.
+    Configure(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Without the program. In a step with `content`, [`FILE`] stands for a file holding it.
+    pub args: Vec<String>,
+    pub why: String,
+    pub role: Role,
+    pub content: Option<String>,
+}
+
+pub const FILE: &str = "<file>";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    pub steps: Vec<Step>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn container_name(lab: &str, node: &str) -> String {
+    format!("{lab}-{node}")
+}
+
+pub fn network_name(lab: &str, link: &str) -> String {
+    format!("{lab}-{link}")
+}
+
+/// The top address of a subnet, which leaves .1 and ::1 to routers.
+fn gateway(subnet: IpNet) -> IpAddr {
+    from_top(subnet, 0)
+}
+
+/// Counts down from the highest address an engine will hand out.
+fn from_top(subnet: IpNet, n: u32) -> IpAddr {
+    match subnet {
+        IpNet::V4(s) => IpAddr::V4(u32::from(s.broadcast()).saturating_sub(n + 1).into()),
+        IpNet::V6(s) => IpAddr::V6(u128::from(s.broadcast()).saturating_sub(n.into()).into()),
+    }
+}
+
+/// Who gives the interfaces on a network their addresses.
+#[derive(Clone, Copy, PartialEq)]
+enum Addressing {
+    Engine,
+    /// The network only carries frames, and `ip addr` does the rest.
+    Lab,
+}
+
+struct Renderer<'a> {
+    plan: &'a Plan,
+    flavor: Flavor,
+    out: Artifact,
+}
+
+pub fn render(plan: &Plan, flavor: Flavor) -> Artifact {
+    let mut r = Renderer { plan, flavor, out: Artifact { steps: Vec::new(), diagnostics: Vec::new() } };
+    for net in &plan.networks {
+        r.network(net);
+    }
+    for node in &plan.nodes {
+        r.node(node);
+    }
+    r.out
+}
+
+/// The digest a node's container carries when it matches the plan. Stable across runs, versions and machines, unlike the standard library's hasher. (FNV-1a)
+pub fn node_digest(node: &PlanNode) -> String {
+    let text = serde_json::to_string(node).expect("a plan is plain data");
+    let hash =
+        text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+/// The subnets label a network carries when it matches the plan.
+pub fn subnets_label(net: &PlanNetwork) -> String {
+    net.subnets.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+impl Renderer<'_> {
+    fn error(&mut self, message: String) {
+        self.out.diagnostics.push(Diagnostic::error(message));
+    }
+
+    fn step(&mut self, args: Vec<String>, why: String, role: Role) {
+        self.out.steps.push(Step { args, why, role, content: None });
+    }
+
+    fn addresses_on<'p>(&self, link: &'p str) -> impl Iterator<Item = IpNet> + use<'_, 'p> {
+        self.plan
+            .nodes
+            .iter()
+            .filter_map(move |n| n.interface_on(link))
+            .flat_map(|i| i.addresses.iter().copied())
+    }
+
+    /// Whether the engine's gateway would take an address the lab needs, or not fit at all.
+    fn gateway_in_the_way(&self, net: &PlanNetwork) -> bool {
+        let too_small = net.subnets.iter().any(|s| s.max_prefix_len() - s.prefix_len() < 2);
+        too_small || self.addresses_on(&net.name).any(|a| net.subnets.iter().any(|s| gateway(*s) == a.addr()))
+    }
+
+    fn addressing(&self, net: &PlanNetwork) -> Addressing {
+        let v4 = net.subnets.iter().any(|s| Family::of_net(*s) == Family::V4);
+        if self.flavor == Flavor::Podman && !net.external && (!v4 || self.gateway_in_the_way(net)) {
+            Addressing::Lab
+        } else {
+            Addressing::Engine
+        }
+    }
+
+    fn network(&mut self, net: &PlanNetwork) {
+        let has = |family| net.subnets.iter().any(|s| Family::of_net(*s) == family);
+        let isolated = self.flavor == Flavor::Docker && !net.external;
+        let addressing = self.addressing(net);
+        let mut args = strings(&["network", "create"]);
+
+        if !isolated && addressing == Addressing::Engine && self.gateway_in_the_way(net) {
+            self.error(format!(
+                "{}: the engine needs the top address of the subnet for its gateway, and it is taken or \
+                 the subnet is too small",
+                net.name
+            ));
+        }
+        if net.external && !has(Family::V4) && self.flavor == Flavor::Podman {
+            self.error(format!("{}: podman needs an IPv4 subnet on an external link", net.name));
+        }
+        if self.flavor == Flavor::Docker
+            && self
+                .addresses_on(&net.name)
+                .any(|a| Family::of_net(a) == Family::V6 && a.addr() == a.network())
+        {
+            self.error(format!(
+                "{}: docker cannot assign the first address of an IPv6 subnet, so a /127 does not work; \
+                 use a /126, or the usual /64",
+                net.name
+            ));
+        }
+
+        if !net.external {
+            args.push("--internal".into());
+        }
+        if isolated {
+            for v in ["ipv4", "ipv6"] {
+                args.extend(["-o".into(), format!("com.docker.network.bridge.gateway_mode_{v}=isolated")]);
+            }
+        }
+        if addressing == Addressing::Lab {
+            args.extend(strings(&["--ipam-driver", "none"]));
+        } else {
+            if self.flavor == Flavor::Docker && !has(Family::V4) {
+                args.push("--ipv4=false".into());
+            }
+            if has(Family::V6) {
+                args.push("--ipv6".into());
+            }
+            for s in &net.subnets {
+                args.extend(["--subnet".into(), s.to_string()]);
+                if !isolated {
+                    args.extend(["--gateway".into(), gateway(*s).to_string()]);
+                }
+            }
+        }
+        let name = network_name(&self.plan.lab, &net.name);
+        for (key, value) in [
+            (LABEL_LAB, self.plan.lab.clone()),
+            (LABEL_LINK, net.name.clone()),
+            (LABEL_SUBNETS, subnets_label(net)),
+        ] {
+            args.extend(["--label".into(), format!("{key}={value}")]);
+        }
+        args.push(name.clone());
+        let why = format!("{}: {}", net.name, subnets_label(net).replace(',', " and "));
+        self.step(args, why, Role::CreateNetwork(name));
+    }
+
+    /// An address nobody has, for a family the engine insists on and the node does not speak.
+    fn spare(&mut self, net: &PlanNetwork, subnet: IpNet, nth: u32) -> Option<IpAddr> {
+        let used: HashSet<IpAddr> = self.addresses_on(&net.name).map(|a| a.addr()).collect();
+        let spare = from_top(subnet, nth + 1);
+        if used.contains(&spare) || !subnet.contains(&spare) || spare == subnet.network() {
+            self.error(format!("{}: {subnet} has no spare address, which this engine needs", net.name));
+            return None;
+        }
+        Some(spare)
+    }
+
+    fn node(&mut self, node: &PlanNode) {
+        let c = container_name(&self.plan.lab, &node.name);
+        let router = node.kind == Kind::Router;
+        // --init: a PID 1 that passes on SIGTERM, so stopping does not take ten seconds.
+        let mut args = strings(&["create", "--name", &c, "--hostname", &node.name, "--init"]);
+        for (key, value) in [
+            (LABEL_LAB, self.plan.lab.clone()),
+            (LABEL_NODE, node.name.clone()),
+            (LABEL_KIND, node.kind.id().to_string()),
+            (LABEL_DIGEST, node_digest(node)),
+        ] {
+            args.extend(["--label".into(), format!("{key}={value}")]);
+        }
+        // NET_ADMIN sets addresses and routes; NET_RAW is for ping and tcpdump.
+        args.extend(strings(&["--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW"]));
+        if router {
+            // FRR's daemons ask for SYS_ADMIN and exit without it.
+            args.extend(strings(&["--cap-add", "SYS_ADMIN"]));
+            args.extend(strings(&["--sysctl", "net.ipv4.ip_forward=1"]));
+            args.extend(strings(&["--sysctl", "net.ipv6.conf.all.forwarding=1"]));
+        }
+
+        let mut configure: Vec<(Vec<String>, String)> = Vec::new();
+        for i in &node.interfaces {
+            let plan = self.plan;
+            let net = plan.networks.iter().find(|n| n.name == i.link).expect("links become networks");
+            let (addresses, after) = self.interface(node, net, i);
+            args.extend(["--network".into(), self.attachment(&i.link, &i.name, &addresses)]);
+            configure.extend(after);
+        }
+        if node.interfaces.is_empty() {
+            args.extend(strings(&["--network", "none"]));
+        }
+        args.push(node.image.clone());
+        self.step(args, format!("{} {}", node.kind.id(), node.name), Role::CreateContainer(c.clone()));
+
+        for (path, content) in &node.files {
+            self.out.steps.push(Step {
+                args: vec!["cp".into(), FILE.into(), format!("{c}:{path}")],
+                why: format!("{}: {path}", node.name),
+                role: Role::Prepare(c.clone()),
+                content: Some(content.clone()),
+            });
+        }
+        self.step(strings(&["start", &c]), format!("start {}", node.name), Role::Start(c.clone()));
+
+        for route in &node.routes {
+            let family = if route.family() == Family::V4 { "-4" } else { "-6" };
+            let dest = if route.dest.prefix_len() == 0 { "default".into() } else { route.dest.to_string() };
+            let via = match &route.via {
+                Via::Address(a) => *a,
+                Via::Outside(link) => {
+                    let net = self.plan.networks.iter().find(|n| n.name == *link).expect("a planned link");
+                    let subnet = net.subnets.iter().find(|s| Family::of_net(**s) == route.family());
+                    gateway(*subnet.expect("the node has an address there"))
+                }
+            };
+            let mut command = strings(&["ip", family, "route", "replace", &dest, "via"]);
+            if route.family() == Family::V4 && via.is_ipv6() {
+                command.push("inet6".into());
+            }
+            command.push(via.to_string());
+            configure.push((command, route.to_string()));
+        }
+        if !node.masquerade.is_empty() {
+            let rules: String =
+                node.masquerade.iter().map(|i| format!("oifname \"{i}\" masquerade; ")).collect();
+            let table = format!(
+                "table inet lab {{ chain out {{ type nat hook postrouting priority 100; {rules}}} }}"
+            );
+            configure.push((vec!["nft".into(), table], "NAT towards the outside".into()));
+        }
+        for (command, why) in configure {
+            let args = [strings(&["exec", &c]), command].concat();
+            self.step(args, format!("{}: {why}", node.name), Role::Configure(c.clone()));
+        }
+    }
+
+    /// The addresses to ask the engine for, and what to run once the node is up.
+    fn interface(
+        &mut self,
+        node: &PlanNode,
+        net: &PlanNetwork,
+        i: &PlanInterface,
+    ) -> (Vec<IpAddr>, Vec<(Vec<String>, String)>) {
+        let ip = |verb: &str, a: IpNet| strings(&["ip", "addr", verb, &a.to_string(), "dev", &i.name]);
+        if self.addressing(net) == Addressing::Lab {
+            let add = i.addresses.iter().map(|a| (ip("replace", *a), format!("{} is {a}", i.name))).collect();
+            return (Vec::new(), add);
+        }
+        let mut ask = Vec::new();
+        let mut after = Vec::new();
+        let nth = self.plan.nodes.iter().filter(|n| n.interface_on(&net.name).is_some());
+        let nth = nth.take_while(|n| n.name != node.name).count() as u32;
+        for subnet in &net.subnets {
+            let family = Family::of_net(*subnet);
+            if let Some(a) = i.address(family) {
+                ask.push(a.addr());
+            } else if let Some(spare) = self.spare(net, *subnet, nth) {
+                ask.push(spare);
+                let a = IpNet::new(spare, subnet.prefix_len()).expect("the subnet's own prefix");
+                after.push((
+                    ip("del", a),
+                    format!("speaks no {family}, but the engine insists on an address"),
+                ));
+            }
+        }
+        (ask, after)
+    }
+
+    fn attachment(&self, link: &str, interface: &str, addresses: &[IpAddr]) -> String {
+        let name = network_name(&self.plan.lab, link);
+        let mut out = match self.flavor {
+            Flavor::Podman => format!("{name}:interface_name={interface}"),
+            _ => format!("name={name},driver-opt=com.docker.network.endpoint.ifname={interface}"),
+        };
+        for a in addresses {
+            let key = if a.is_ipv4() { "ip" } else { "ip6" };
+            out += &format!(",{key}={a}");
+        }
+        out
+    }
+}
+
+fn quote(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=,@%+".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// A command as a person would type it.
+pub fn shell_line(argv: &[String]) -> String {
+    argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
+}
+
+impl Artifact {
+    pub fn is_ok(&self) -> bool {
+        self.diagnostics.iter().all(|d| d.level != networking_lab_core::Level::Error)
+    }
+
+    /// The steps as a shell script: the same thing `up` runs, to read or to run by hand.
+    pub fn script(&self, program: &str) -> String {
+        let mut out = String::from(
+            "#!/bin/sh\n# Generated by Networking Lab: the same commands `networking-lab up` runs.\nset -e\n",
+        );
+        if self.steps.iter().any(|s| s.content.is_some()) {
+            out += "tmp=$(mktemp -d)\ntrap 'rm -rf \"$tmp\"' EXIT\n";
+        }
+        for step in &self.steps {
+            out += &format!("\n# {}\n", step.why);
+            if let Some(content) = &step.content {
+                let mut end = String::from("EOF");
+                while content.lines().any(|l| l == end) {
+                    end.push('_');
+                }
+                let newline = if content.ends_with('\n') { "" } else { "\n" };
+                out += &format!("cat > \"$tmp/file\" <<'{end}'\n{content}{newline}{end}\n");
+            }
+            let mut line = String::from(program);
+            let mut width = line.len();
+            for arg in &step.args {
+                let arg = if arg == FILE { "\"$tmp/file\"".to_string() } else { quote(arg) };
+                // One flag per line once it gets long, so that the script reads like a config.
+                if width > 60 && arg.starts_with('-') {
+                    line += " \\\n   ";
+                    width = 3;
+                }
+                width += arg.len() + 1;
+                line += &format!(" {arg}");
+            }
+            out += &line;
+            out.push('\n');
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use networking_lab_core::plan;
+
+    const DEMO: &str = include_str!("../../examples/demo.toml");
+    const OSPF: &str = include_str!("../../examples/ospf.toml");
+
+    fn art(text: &str, flavor: Flavor) -> Artifact {
+        let p = plan(&text.parse().unwrap());
+        assert!(p.is_ok(), "{:?}", p.diagnostics);
+        render(&p, flavor)
+    }
+
+    fn lines(text: &str, flavor: Flavor) -> Vec<String> {
+        let a = art(text, flavor);
+        assert!(a.is_ok(), "{:?}", a.diagnostics);
+        a.steps.iter().map(|s| s.args.join(" ")).collect()
+    }
+
+    fn line(lines: &[String], has: &[&str]) -> String {
+        let mut found = lines.iter().filter(|l| has.iter().all(|h| l.contains(h)));
+        let first = found.next().unwrap_or_else(|| panic!("nothing with {has:?} in {lines:#?}"));
+        assert!(found.next().is_none(), "several with {has:?}");
+        first.clone()
+    }
+
+    fn pair(subnet: &str, members: &str) -> String {
+        format!(
+            "name='t'\n[nodes]\na={{kind='router'}}\nb={{kind='router'}}\n[[links]]\nname='l'\nsubnet={subnet}\nmembers={members}"
+        )
+    }
+
+    #[test]
+    fn everything_made_carries_the_labs_label() {
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let a = art(DEMO, flavor);
+            let made: Vec<_> = a
+                .steps
+                .iter()
+                .filter(|s| matches!(s.role, Role::CreateNetwork(_) | Role::CreateContainer(_)))
+                .collect();
+            assert_eq!(made.len(), 5);
+            assert!(made.iter().all(|s| s.args.contains(&format!("{LABEL_LAB}=demo"))));
+        }
+    }
+
+    #[test]
+    fn interfaces_are_named_and_addressed_at_create() {
+        let podman = line(&lines(DEMO, Flavor::Podman), &["create --name demo-r1"]);
+        assert!(
+            podman.contains("--network demo-pc1-r1:interface_name=eth0,ip=10.0.1.1,ip6=2001:db8:1::1"),
+            "{podman}"
+        );
+        assert!(podman.contains("--network demo-r1-pc2:interface_name=eth1,ip=10.0.2.1"), "{podman}");
+        let docker = line(&lines(DEMO, Flavor::Docker), &["create --name demo-r1"]);
+        assert!(
+            docker.contains("--network name=demo-pc1-r1,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.0.1.1,ip6=2001:db8:1::1"),
+            "{docker}"
+        );
+    }
+
+    #[test]
+    fn routers_forward_both_families_and_hosts_do_not() {
+        let l = lines(DEMO, Flavor::Podman);
+        let r1 = line(&l, &["create --name demo-r1"]);
+        assert!(r1.contains("net.ipv4.ip_forward=1") && r1.contains("net.ipv6.conf.all.forwarding=1"));
+        assert!(r1.contains("--cap-add SYS_ADMIN"), "FRR does not start without it");
+        let pc1 = line(&l, &["create --name demo-pc1"]);
+        assert!(!pc1.contains("forward") && !pc1.contains("SYS_ADMIN"));
+    }
+
+    #[test]
+    fn podman_gives_its_gateway_the_top_and_docker_needs_none() {
+        let podman = line(&lines(DEMO, Flavor::Podman), &["network create", "demo-pc1-r1"]);
+        assert!(podman.contains("--internal --ipv6 --subnet 10.0.1.0/24 --gateway 10.0.1.254"), "{podman}");
+        assert!(
+            podman.contains("--subnet 2001:db8:1::/64 --gateway 2001:db8:1:0:ffff:ffff:ffff:ffff"),
+            "{podman}"
+        );
+        let docker = line(&lines(DEMO, Flavor::Docker), &["network create", "demo-pc1-r1"]);
+        assert!(docker.contains("gateway_mode_ipv4=isolated") && !docker.contains("--gateway "), "{docker}");
+    }
+
+    #[test]
+    fn podman_addresses_a_tight_link_itself() {
+        for (subnet, members, addr) in [
+            ("'10.0.0.0/30'", "['a','b']", "ip addr replace 10.0.0.2/30 dev eth0"),
+            ("'10.0.0.0/31'", "['a','b']", "ip addr replace 10.0.0.1/31 dev eth0"),
+            ("'2001:db8::/64'", "['a','b']", "ip addr replace 2001:db8::2/64 dev eth0"),
+            ("'10.0.0.0/24'", "{a='auto',b='10.0.0.254'}", "ip addr replace 10.0.0.254/24 dev eth0"),
+        ] {
+            let l = lines(&pair(subnet, members), Flavor::Podman);
+            let net = line(&l, &["network create"]);
+            assert!(net.contains("--ipam-driver none") && !net.contains("--subnet"), "{subnet}: {net}");
+            line(&l, &["exec t-b", addr]);
+            assert!(!line(&l, &["create --name t-b"]).contains(",ip"), "the engine assigns nothing");
+        }
+    }
+
+    #[test]
+    fn docker_does_tight_links_natively() {
+        let l = lines(&pair("['10.0.0.0/31','2001:db8::/64']", "['a','b']"), Flavor::Docker);
+        assert!(!l.iter().any(|l| l.contains("ip addr")), "{l:#?}");
+        let six = line(&lines(&pair("'2001:db8::/64'", "['a','b']"), Flavor::Docker), &["network create"]);
+        assert!(six.contains("--ipv4=false --ipv6"), "{six}");
+        let a = art(&pair("'2001:db8::/127'", "['a','b']"), Flavor::Docker);
+        assert!(!a.is_ok() && a.diagnostics[0].message.contains("/126"), "{:?}", a.diagnostics);
+    }
+
+    #[test]
+    fn an_address_the_plan_does_not_want_is_taken_away() {
+        // Both engines hand out an address per subnet whether asked or not. A spare one is asked
+        // for by name, so that it cannot be one that another node needs.
+        let text = "name='t'\n[nodes]\nold={ip='ipv4'}\nr={kind='router'}\n\
+                    [[links]]\nname='l'\nsubnet=['10.0.0.0/24','2001:db8::/64']\nmembers=['old','r']";
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let l = lines(text, flavor);
+            let spare = "2001:db8::ffff:ffff:ffff:fffe";
+            assert!(line(&l, &["create --name t-old"]).contains(&format!("ip6={spare}")), "{l:#?}");
+            line(&l, &["exec t-old", &format!("ip addr del {spare}/64 dev eth0")]);
+        }
+    }
+
+    #[test]
+    fn routes_say_their_family_and_ipv4_may_go_via_ipv6() {
+        let l = lines(DEMO, Flavor::Podman);
+        line(&l, &["exec demo-pc1 ip -4 route replace default via 10.0.1.1"]);
+        line(&l, &["exec demo-pc1 ip -6 route replace default via 2001:db8:1::1"]);
+        let mixed = "name='t'\n[nodes]\na={kind='router',routes=['10.9.0.0/24 via 2001:db8::2']}\nb={kind='router'}\n\
+                     [[links]]\nsubnet='2001:db8::/64'\nmembers=['a','b']";
+        line(&lines(mixed, Flavor::Docker), &["ip -4 route replace 10.9.0.0/24 via inet6 2001:db8::2"]);
+    }
+
+    #[test]
+    fn an_external_link_reaches_the_engines_gateway_and_hides_the_lab() {
+        let text = "name='t'\n[nodes]\nr={kind='router'}\n\
+                    [[links]]\nname='wan'\nexternal=true\nsubnet=['10.0.0.0/24','2001:db8::/64']\nmembers=['r']";
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let l = lines(text, flavor);
+            let net = line(&l, &["network create"]);
+            assert!(
+                !net.contains("--internal")
+                    && net.contains("--gateway 10.0.0.254")
+                    && !net.contains("isolated")
+            );
+            line(&l, &["ip -4 route replace default via 10.0.0.254"]);
+            line(&l, &["exec t-r nft", "oifname \"eth0\" masquerade"]);
+        }
+        let clash = text.replace("['r']", "{r='10.0.0.254'}");
+        assert!(!art(&clash, Flavor::Podman).is_ok());
+    }
+
+    #[test]
+    fn files_go_in_before_the_start_and_routes_after() {
+        let a = art(OSPF, Flavor::Podman);
+        let of: Vec<_> = a
+            .steps
+            .iter()
+            .filter(|s| matches!(&s.role, Role::CreateContainer(c) | Role::Prepare(c) | Role::Start(c) if c == "ospf-r1"))
+            .collect();
+        let verbs: Vec<_> = of.iter().map(|s| s.args[0].as_str()).collect();
+        assert_eq!(verbs, ["create", "cp", "cp", "start"]);
+        assert_eq!(of[2].args, ["cp", FILE, "ospf-r1:/etc/frr/frr.conf"]);
+        assert!(of[2].content.as_ref().unwrap().contains("router ospf6"));
+    }
+
+    #[test]
+    fn the_digest_changes_with_the_node_and_only_with_it() {
+        let digest = |text: &str, node: &str| {
+            let l = line(&lines(text, Flavor::Podman), &["create", &format!("--name ospf-{node} ")]);
+            l.split(&format!("{LABEL_DIGEST}=")).nth(1).unwrap().split(' ').next().unwrap().to_string()
+        };
+        let changed =
+            OSPF.replace("r3  = { kind = \"router\", routing = \"ospf\" }", "r3 = { kind = \"router\" }");
+        assert_ne!(digest(OSPF, "r3"), digest(&changed, "r3"));
+        assert_eq!(digest(OSPF, "pc1"), digest(&changed, "pc1"));
+    }
+
+    #[test]
+    fn the_script_is_the_same_steps_and_valid_shell() {
+        let a = art(OSPF, Flavor::Docker);
+        let script = a.script("docker");
+        assert_eq!(script.matches("\ndocker ").count(), a.steps.len());
+        assert!(!script.contains(FILE));
+        let mut sh =
+            std::process::Command::new("sh").arg("-n").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut sh.stdin.take().unwrap(), script.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success());
+    }
+}
