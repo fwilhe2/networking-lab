@@ -1,0 +1,21 @@
+# A home network: an edge router with one side in the lab and one side on the outside.
+#
+# The router hides the lab behind its own address (NAT). At home that is done for IPv4 only,
+# because every device can have an IPv6 address the whole internet can reach. Here IPv6 is
+# hidden as well: 2001:db8::/32 is reserved for documentation and no one routes answers to it.
+name = "internet"
+
+[nodes]
+pc1  = { kind = "host" }
+edge = { kind = "router" }
+
+[[links]]
+name    = "home"
+subnet  = ["10.60.1.0/24", "2001:db8:601::/64"]
+members = ["edge", "pc1"]
+
+[[links]]
+name     = "wan"
+external = true
+subnet   = ["10.60.2.0/24", "2001:db8:602::/64"]
+members  = ["edge"]

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Real labs on a real engine. Without `NETWORKING_LAB_TEST_ENGINE` these pass without doing
+//! anything:
+//!
+//!     NETWORKING_LAB_TEST_ENGINE=podman cargo test --test engine -- --nocapture
+//!
+//! Every test has a lab and subnets of its own, so they run at the same time. With docker the
+//! subnets move, because podman refuses a subnet that docker has in use on the same machine.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_networking-lab");
+
+fn engine() -> Option<String> {
+    let engine = std::env::var("NETWORKING_LAB_TEST_ENGINE").ok().filter(|e| !e.is_empty());
+    if engine.is_none() {
+        eprintln!("skipped: NETWORKING_LAB_TEST_ENGINE is not set");
+    }
+    engine
+}
+
+fn example(name: &str, engine: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples").join(name);
+    let text = std::fs::read_to_string(path).unwrap();
+    if engine == "docker" { text.replace("10.", "10.1").replace("2001:db8", "2001:db9") } else { text }
+}
+
+struct Lab {
+    engine: String,
+    file: PathBuf,
+    dir: tempfile::TempDir,
+}
+
+impl Lab {
+    /// The topology is renamed so that a test cannot touch a lab someone is using.
+    fn new(engine: &str, example_name: &str) -> Lab {
+        let dir = tempfile::tempdir().unwrap();
+        let text = example(&format!("{example_name}.toml"), engine);
+        let text =
+            text.replace(&format!("name = \"{example_name}\""), &format!("name = \"test-{example_name}\""));
+        assert!(text.contains("\"test-"));
+        let file = dir.path().join("lab.toml");
+        std::fs::write(&file, text).unwrap();
+        let lab = Lab { engine: engine.into(), file, dir };
+        lab.raw(&["down", lab.path(), "--yes"]);
+        lab
+    }
+    fn path(&self) -> &str {
+        self.file.to_str().unwrap()
+    }
+    fn raw(&self, args: &[&str]) -> Output {
+        Command::new(BIN)
+            .args(["--engine", &self.engine])
+            .args(args)
+            .env("XDG_STATE_HOME", self.dir.path())
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.raw(args);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{args:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        text
+    }
+    fn exec(&self, node: &str, command: &[&str]) -> Output {
+        self.raw(&[&["exec", self.path(), node], command].concat())
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.raw(&["down", self.path(), "--yes"]);
+    }
+}
+
+#[test]
+fn the_sample_script_runs_a_whole_lab() {
+    let Some(engine) = engine() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("sample.sh");
+    std::fs::write(&script, example("sample.sh", &engine)).unwrap();
+    let out = Command::new("bash")
+        .arg(&script)
+        .arg(dir.path())
+        .env("NETWORKING_LAB", BIN)
+        .env("ENGINE", &engine)
+        .env("XDG_STATE_HOME", dir.path())
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+}
+
+#[test]
+fn ipv4_crosses_a_core_that_has_none() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "ipv6-core");
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["check", lab.path()]);
+    let core = lab.ok(&["exec", lab.path(), "r1", "ip", "-4", "addr", "show", "dev", "eth1"]);
+    assert!(!core.contains("inet "), "the core has an IPv4 address: {core}");
+    assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
+}
+
+#[test]
+fn a_lab_is_closed_and_a_script_run_by_hand_is_adopted() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "demo");
+    lab.ok(&["build", "networking-lab-router:trixie"]);
+    let script = lab.ok(&["render", lab.path()]);
+    let ran = Command::new("sh").arg("-c").arg(script).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
+    lab.ok(&["check", lab.path()]);
+    for outside in ["1.1.1.1", "2606:4700:4700::1111"] {
+        assert!(!lab.exec("pc1", &["ping", "-c1", "-W1", outside]).status.success(), "{outside} answered");
+    }
+
+    // An edit to a running lab: `up` reports it, and `--recreate` applies it.
+    lab.ok(&["set", lab.path(), "pc1", "--ip", "ipv6"]);
+    let up = lab.raw(&["up", lab.path()]);
+    assert!(String::from_utf8_lossy(&up.stderr).contains("pc1: the topology has changed"));
+    lab.ok(&["up", lab.path(), "--recreate", "pc1", "--yes"]);
+    assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
+    lab.ok(&["check", lab.path()]);
+}
+
+#[test]
+fn an_external_link_leads_out() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "internet");
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["check", lab.path()]);
+    // Over TCP: many hosts, CI runners among them, drop pings to the internet.
+    let out = lab.exec("pc1", &["curl", "-4sS", "-m", "15", "-o", "/dev/null", "http://1.1.1.1"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

@@ -20,15 +20,44 @@ env:
 
 jobs:
   check:
-    name: Check (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: Check
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: scripts/check.sh
+
+  macos:
+    name: Check (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    # Runners are scarce, so only the newest push waits for one.
+    concurrency:
+      group: macos-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check.sh
+
+  engine:
+    name: Labs on ${{ matrix.engine }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: ${{ matrix.engine }} version
+      - run: cargo run --locked --bin networking-lab -- build --engine ${{ matrix.engine }}
+      - run: cargo test --locked --test engine -- --nocapture
+        env:
+          NETWORKING_LAB_TEST_ENGINE: ${{ matrix.engine }}

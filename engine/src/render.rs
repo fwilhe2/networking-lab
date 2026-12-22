@@ -301,11 +301,12 @@ impl Renderer<'_> {
             configure.push((command, route.to_string()));
         }
         if !node.masquerade.is_empty() {
-            let rules: String =
-                node.masquerade.iter().map(|i| format!("oifname \"{i}\" masquerade; ")).collect();
-            let table = format!(
-                "table inet lab {{ chain out {{ type nat hook postrouting priority 100; {rules}}} }}"
+            let mut table = String::from(
+                "add table inet lab; add chain inet lab out { type nat hook postrouting priority 100; }",
             );
+            for i in &node.masquerade {
+                table += &format!("; add rule inet lab out oifname \"{i}\" masquerade");
+            }
             configure.push((vec!["nft".into(), table], "NAT towards the outside".into()));
         }
         for (command, why) in configure {
