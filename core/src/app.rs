@@ -122,8 +122,13 @@ impl App {
     }
 
     pub fn apply(&self, change: &Edit) -> Result<(), ParseError> {
+        self.apply_all(std::slice::from_ref(change))
+    }
+
+    /// Several edits that undo as one. If any is impossible, none happen.
+    pub fn apply_all(&self, changes: &[Edit]) -> Result<(), ParseError> {
         let mut result = Ok(());
-        self.mutate(|s| match edit::apply(&s.text, change) {
+        self.mutate(|s| match changes.iter().try_fold(s.text.clone(), |t, c| edit::apply(&t, c)) {
             Ok(text) if text == s.text => false,
             Ok(text) => {
                 s.topology = text.parse().expect("edits check their own result");
@@ -235,6 +240,16 @@ mod tests {
         app.undo();
         app.apply(&add("y")).unwrap();
         assert!(!app.can_redo(), "a new edit ends the redo branch");
+    }
+
+    #[test]
+    fn grouped_edits_undo_together_or_do_not_happen() {
+        let app = demo();
+        app.apply_all(&[add("x"), add("y")]).unwrap();
+        app.undo();
+        assert_eq!(app.text(), DEMO);
+        assert!(app.apply_all(&[add("z"), add("pc1")]).is_err());
+        assert_eq!(app.text(), DEMO);
     }
 
     #[test]

@@ -275,6 +275,8 @@ name = "networking-lab-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "ipnet",
+ "jiff",
  "networking-lab-core",
  "networking-lab-engine",
  "serde",
