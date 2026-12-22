@@ -398,9 +398,10 @@ fn members_item(link: &Link) -> Item {
 /// The first free pair, 10.0.N.0/24 and 2001:db8:N::/64, with the same digits in both so that
 /// one can be read off the other.
 ///
-/// 2001:db8::/32 is reserved for documentation. Private IPv6 (fd00::/8) looks like the obvious
-/// choice for a lab, but hosts prefer IPv4 over it (RFC 6724), so a dual-stack lab would hardly
-/// ever use its IPv6.
+/// 2001:db8::/32 is reserved for documentation and behaves like public IPv6. Private IPv6
+/// (fd00::/8) looks like the obvious choice for a lab, but RFC 6724 ranks it below IPv4 and
+/// systems differ in whether they follow, so which version a dual-stack host uses would depend
+/// on its image.
 fn free_subnets(t: &Topology) -> Vec<IpNet> {
     (1..=254)
         .map(|n| {

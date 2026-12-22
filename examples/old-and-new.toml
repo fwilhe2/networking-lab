@@ -1,0 +1,21 @@
+# One office, three generations: a device that only knows IPv4, a client that has only IPv6, as
+# most mobile networks run them, and a server that speaks both.
+#
+#   old (IPv4) ---+
+#   new (IPv6) ---+--- r1 --- web (both)
+name = "old-and-new"
+
+[nodes]
+old = { kind = "host", ip = "ipv4" }
+new = { kind = "host", ip = "ipv6" }
+r1  = { kind = "router" }
+web = { kind = "host" }
+
+[[links]]
+name    = "office"
+subnet  = ["10.70.1.0/24", "2001:db8:701::/64"]
+members = ["old", "new", "r1"]
+
+[[links]]
+subnet  = ["10.70.2.0/24", "2001:db8:702::/64"]
+members = ["r1", "web"]
