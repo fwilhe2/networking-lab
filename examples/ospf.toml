@@ -1,0 +1,31 @@
+# Three routers that find their own routes with OSPF, with an office and a server at the ends.
+# The links between routers are point to point: /30 for IPv4, /64 for IPv6.
+#
+#   pc1, pc2 --- r1 --- r2 --- r3 --- srv
+name = "ospf"
+
+[nodes]
+pc1 = { kind = "host" }
+pc2 = { kind = "host" }
+r1  = { kind = "router", routing = "ospf" }
+r2  = { kind = "router", routing = "ospf" }
+r3  = { kind = "router", routing = "ospf" }
+srv = { kind = "host" }
+
+[[links]]
+name    = "office"
+subnet  = ["10.30.1.0/24", "2001:db8:301::/64"]
+members = ["pc1", "pc2", "r1"]
+
+[[links]]
+subnet  = ["10.30.12.0/30", "2001:db8:312::/64"]
+members = ["r1", "r2"]
+
+[[links]]
+subnet  = ["10.30.23.0/30", "2001:db8:323::/64"]
+members = ["r2", "r3"]
+
+[[links]]
+name    = "dc"
+subnet  = ["10.30.3.0/24", "2001:db8:303::/64"]
+members = { r3 = "auto", srv = ["10.30.3.80", "2001:db8:303::80"] }

@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use ipnet::IpNet;
 use serde::Serialize;
 
+use crate::frr;
 use crate::topology::{Family, Kind, Link, LinkKind, Routing, Topology, is_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -416,6 +417,11 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
         }
         Kind::Host => Vec::new(),
     };
+    let mut files = match node.routing {
+        Routing::Ospf => ospf_files(t, name, &links, &interfaces, &routes),
+        Routing::Static => IndexMap::new(),
+    };
+    files.extend(node.files.clone());
     let image = node.image.clone().or_else(|| t.images.get(&node.kind).cloned());
     PlanNode {
         name: name.to_string(),
@@ -424,8 +430,35 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
         interfaces,
         routes,
         masquerade,
-        files: node.files.clone(),
+        files,
     }
+}
+
+fn ospf_files(
+    t: &Topology,
+    name: &str,
+    links: &[&Link],
+    interfaces: &[PlanInterface],
+    routes: &[PlanRoute],
+) -> IndexMap<String, String> {
+    let speaks_ospf = |n: &str| t.nodes[n].routing == Routing::Ospf;
+    let ospf: Vec<_> = links
+        .iter()
+        .zip(interfaces)
+        .filter(|(l, _)| !l.external)
+        .map(|(l, i)| frr::OspfInterface {
+            name: &i.name,
+            link: &l.name,
+            v4: i.address(Family::V4).is_some(),
+            v6: i.address(Family::V6).is_some(),
+            point_to_point: l.kind == LinkKind::Cable,
+            passive: !l.members.iter().any(|m| m.node != name && speaks_ospf(&m.node)),
+        })
+        .collect();
+    let leaves = |family| routes.iter().any(|r| r.family() == family && matches!(r.via, Via::Outside(_)));
+    let originate = frr::Originate { v4: leaves(Family::V4), v6: leaves(Family::V6) };
+    let number = t.nodes.keys().filter(|n| speaks_ospf(n)).position(|n| n == name).unwrap_or(0) + 1;
+    frr::ospf_files(name, number, &ospf, originate)
 }
 
 #[cfg(test)]
