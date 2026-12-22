@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# networking-lab-router: the base plus FRR, from Debian. `vtysh` is its Cisco-like shell.
+ARG BASE=networking-lab-base:trixie
+FROM ${BASE}
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends frr \
+ && rm -rf /var/lib/apt/lists/*
+
+LABEL io.github.fwilhe2.networking-lab.image="router"
+# What systemd would run, minus systemd: watchfrr starts the daemons that /etc/frr/daemons
+# names, and stays in the foreground.
+CMD ["bash", "-c", "source /usr/lib/frr/frrcommon.sh; exec /usr/lib/frr/watchfrr $(daemon_list)"]

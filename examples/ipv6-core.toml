@@ -1,0 +1,28 @@
+# An IPv6-only core that still carries IPv4.
+#
+# The link between r1 and r2 has no IPv4 address at all. Each router reaches the other side's
+# IPv4 network through an IPv6 next hop: the next hop only has to answer "which device do I hand
+# this packet to?", and an IPv6 neighbour answers that as well as an IPv4 one. Data centres and
+# carriers build this way, because it saves an IPv4 subnet on every link (RFC 5549, RFC 8950).
+#
+#   pc1 (both) --- r1 --- IPv6 only --- r2 --- srv (both)
+name = "ipv6-core"
+
+[nodes]
+pc1 = { kind = "host" }
+r1  = { kind = "router", routes = ["10.40.2.0/24 via 2001:db8:40f::2", "2001:db8:402::/64 via 2001:db8:40f::2"] }
+r2  = { kind = "router", routes = ["10.40.1.0/24 via 2001:db8:40f::1", "2001:db8:401::/64 via 2001:db8:40f::1"] }
+srv = { kind = "host" }
+
+[[links]]
+subnet  = ["10.40.1.0/24", "2001:db8:401::/64"]
+members = ["pc1", "r1"]
+
+[[links]]
+name    = "core"
+subnet  = "2001:db8:40f::/64"
+members = ["r1", "r2"]
+
+[[links]]
+subnet  = ["10.40.2.0/24", "2001:db8:402::/64"]
+members = ["r2", "srv"]
