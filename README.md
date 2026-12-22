@@ -29,42 +29,90 @@ r1         4 6       4 6
 pc2        4 6  4 6
 ```
 
-For now this is a command line program. It is being rebuilt from a GNOME application so that several
-native interfaces can share one core. The last version of that application is commit `461369f`.
+It is a command line program. The rules live in a library of their own, so that graphical interfaces can
+be added later.
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
 
-## Install
+## Build and install
 
-You need [Rust](https://rustup.rs), and podman or docker (28 or later).
+You need
+
+- Linux. macOS is meant to work, but no lab has been run there yet.
+- current stable [Rust](https://rustup.rs)
+- podman, or docker 28 or later. Rootless podman works and needs no socket or service.
 
 ```sh
-cargo install --path cli
+git clone https://github.com/fwilhe2/networking-lab
+cd networking-lab
+cargo install --locked --path cli
 ```
 
-The first `up` builds the images the nodes run, which takes a few minutes. They are Debian stable with
-networking tools, and [FRR](https://frrouting.org) on routers.
+That puts `networking-lab` in `~/.cargo/bin`. To try it without installing, write
+`cargo run -- COMMAND` instead of `networking-lab COMMAND`. `cargo uninstall networking-lab-cli` removes it.
 
-## Use
+The first `up` builds the images the nodes run, which takes a few minutes. They are Debian stable with
+networking tools, and [FRR](https://frrouting.org) on routers. `networking-lab build` does it ahead of time.
+
+## Your first lab
+
+Draw two hosts with a router between them. Subnets and addresses are picked for you:
+
+```sh
+networking-lab new my.toml
+networking-lab add my.toml pc1
+networking-lab add my.toml pc2
+networking-lab add my.toml r1 --kind router
+networking-lab connect my.toml pc1 r1
+networking-lab connect my.toml r1 pc2
+networking-lab plan my.toml            # addresses, routes, and anything wrong
+```
+
+`my.toml` is a plain text file. Edit it by hand whenever that is easier; the commands keep your comments.
+
+Run it, and look around:
+
+```sh
+networking-lab up my.toml
+networking-lab check my.toml           # does everyone reach everyone?
+networking-lab status my.toml
+networking-lab exec my.toml pc1 traceroute 10.0.2.2
+networking-lab exec my.toml pc1        # a shell on the host
+networking-lab exec my.toml r1         # vtysh, a Cisco-like command line, on the router
+```
+
+Remove it:
+
+```sh
+networking-lab down my.toml
+```
+
+More to start from in [`examples/`](examples): `demo`, `ospf` (routers that find their own routes),
+`old-and-new` (IPv4-only and IPv6-only hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet`
+(a way out).
+
+## Commands
 
 | To | Run |
 |---|---|
-| draw | `new`, `add`, `connect`, `set`, `set-link`, `attach`, `detach`, `rename`, `remove`, `disconnect` |
-| take it back | `undo`, `redo`, with `--session FILE` on every edit |
+| draw | `new`, `add`, `connect`, `set`, `set-link`, `move`, `attach`, `detach`, `rename`, `remove`, `disconnect` |
+| take it back | `undo`, `redo`, with the same `--session FILE` on every edit |
 | see what it means | `plan`, `files`, `render` |
-| run it | `up`, `status`, `check`, `watch`, `down` |
+| run it | `up`, `status`, `check`, `watch`, `down`, `build` |
 | look inside | `exec`, `logs`, `inspect` |
 | see what was done | `log` |
 
 `networking-lab COMMAND --help` explains each. [`examples/sample.sh`](examples/sample.sh) uses all of them.
 
-- **`exec LAB NODE`** opens a shell on a host, and `vtysh`, a Cisco-like command line, on a router.
+- **The engine** is the first of podman and docker that answers. Choose with `--engine docker`, or set
+  `NETWORKING_LAB_ENGINE`.
 - **`up` prints every engine command it runs.** `render` prints them as a script that does the same by
-  hand. `status` recognises a lab started that way.
+  hand, and `status` recognises a lab started that way.
 - **`up` never changes a node that is running.** If you changed the topology, it says what differs, and
   `up FILE --recreate NODE` makes that node again.
 - **Labs are closed off** from the internet and your own network, except through a link with
   `external = true`.
+- **`--format json`** makes the output readable for programs.
 
 ### The topology file
 
@@ -90,6 +138,7 @@ networking tools, and [FRR](https://frrouting.org) on routers.
 ## Develop
 
 ```sh
+cargo build                                                   # target/debug/networking-lab
 scripts/check.sh                                              # format, lints, tests; no engine needed
 NETWORKING_LAB_TEST_ENGINE=podman cargo test --test engine    # real labs
 ```

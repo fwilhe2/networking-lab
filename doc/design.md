@@ -1,9 +1,8 @@
 # Design
 
-Why Networking Lab is shaped the way it is, and what may come next. It began as the proposal for
-rebuilding the Vala application on the shared-core template
-([editor](https://github.com/fwilhe2/editor), `doc/architecture.md`). Sections 1 to 8 are that proposal
-as written, and section 9 records how its questions were answered.
+Why Networking Lab is shaped the way it is, and what may come next. Sections 1 to 8 are the proposal it
+was built from, after the shared-core template ([editor](https://github.com/fwilhe2/editor),
+`doc/architecture.md`). Section 9 records how its questions were answered.
 
 **Built:** the core, podman and docker, static and OSPF routing, the base and router images, drift,
 events, and the command line (phases 0 to 2 below, without the client, server and LDAP images).
@@ -33,16 +32,9 @@ Where the code departs from the proposal:
 Goals 2 and 4 limit goal 3: a backend that is engine-agnostic by hiding the engine is not
 acceptable.
 
-## 2. What the current app gets wrong
+## 2. The core describes a network
 
-Docker is not confined to `src/lab/`. It is in the core's model:
-
-- `ipv4.vala` and `validate.vala` reserve "docker's gateway" in every subnet, and prefixes above /29
-  are refused because of it.
-- `model.vala`: "a switch is a docker network".
-- The compiler's output *is* a compose file, so a lab means a compose project.
-
-**Principle for the rebuild: the core describes a network, never a deployment.** Engine rules
+**The core describes a network, never a deployment.** Engine rules
 become diagnostics reported by a backend ("on docker, .254 is taken by the gateway"), not rules in
 the model.
 
@@ -63,7 +55,7 @@ the model.
 
 ### 3.2 No ownership assumed
 
-- **Identity by labels on the engine's objects** (e.g. `io.github.fwilhe2.netlab.lab=demo`), not a
+- **Identity by labels on the engine's objects** (e.g. `io.github.fwilhe2.networking-lab.lab=demo`), not a
   private state file. Anything the engine lists with that label belongs to the lab, however it was
   created.
 - **Reality wins over the plan.** A hand-edited container is shown as differing from the topology;
@@ -87,7 +79,7 @@ core/      topology model, addressing, validation, plan     pure: no I/O, no eng
   ▲
 lab/       backends: render plan → artifact, apply, observe  I/O, subprocesses, no UI
   ▲
-cli/       netlab plan | up | down | status | inspect | exec
+cli/       networking-lab plan | up | down | status | inspect | exec
 ui_gtk/    canvas, command log, container detail, terminal
 ui_web/    designer only at first (no engine in a browser); see §7
 …
@@ -219,14 +211,14 @@ shares one base that is pulled once.
 
 ```
 debian:trixie-slim
-  └── netlab-base     every networking tool; used as-is for plain hosts
-        ├── netlab-client   desktop-style host: DHCP client, ssh, ldap-utils
-        ├── netlab-server   ssh, web, DNS, DHCP server roles
-        ├── netlab-ldap     OpenLDAP (slapd) with a seeded example directory
-        └── netlab-router   FRR, with vtysh as the Cisco-like CLI
+  └── networking-lab-base     every networking tool; used as-is for plain hosts
+        ├── networking-lab-client   desktop-style host: DHCP client, ssh, ldap-utils
+        ├── networking-lab-server   ssh, web, DNS, DHCP server roles
+        ├── networking-lab-ldap     OpenLDAP (slapd) with a seeded example directory
+        └── networking-lab-router   FRR, with vtysh as the Cisco-like CLI
 ```
 
-**netlab-base** has the tools you'd want on any node:
+**networking-lab-base** has the tools you'd want on any node:
 
 - addressing and links: `iproute2`, `bridge`, `ethtool`, `net-tools` (for `ifconfig` habits),
   `arping`, `ndisc6`
@@ -239,7 +231,7 @@ debian:trixie-slim
 
 The exact list is **OQ-10**.
 
-**netlab-router** installs FRR (OSPF, BGP, IS-IS and the rest; the daemons are enabled through
+**networking-lab-router** installs FRR (OSPF, BGP, IS-IS and the rest; the daemons are enabled through
 `/etc/frr/daemons`). `vtysh` is FRR's Cisco-IOS-like CLI (`configure terminal`,
 `show ip route`, `show ip ospf neighbor`). **Opening a terminal on a router starts `vtysh` by
 default**, with a plain shell one click away. The terminal command is set per node kind, so this is
@@ -247,13 +239,13 @@ data, not a special case. Starting FRR in a container without systemd (`frrinit.
 in the foreground) needs to be worked out *(verify)*. Debian's FRR or FRR's own Debian repository
 (newer releases) is **OQ-11**.
 
-**netlab-server** covers the usual services a lab needs to reach: `openssh-server`, a small web
+**networking-lab-server** covers the usual services a lab needs to reach: `openssh-server`, a small web
 server (nginx), DNS (`dnsmasq` or `bind9`), and a DHCP server (Kea; `isc-dhcp-server` may no longer
 ship in trixie *(verify)*). One image with services switched on per node, or one image per
 service, is **OQ-12**.
 
-**netlab-ldap** runs `slapd` with a seeded example directory (a few users and groups), set up
-through debconf preseeding, so `ldapsearch` from a client works straight away. `netlab-client`
+**networking-lab-ldap** runs `slapd` with a seeded example directory (a few users and groups), set up
+through debconf preseeding, so `ldapsearch` from a client works straight away. `networking-lab-client`
 carries `ldap-utils`, and could optionally join it via `sssd` (later).
 
 #### Swapping images out
@@ -316,7 +308,7 @@ is `privileged`. Many shared clusters refuse that; the probe must say so plainly
 | Command log | `podman …` | `kubectl …` |
 | Raw inspect | `inspect` JSON | `kubectl get pod -o yaml` |
 | Identity | container labels | pod labels |
-| Drift | compare `inspect` with the plan | server-side apply with field manager `netlab`: Kubernetes reports when another manager changed a field |
+| Drift | compare `inspect` with the plan | server-side apply with field manager `networking-lab`: Kubernetes reports when another manager changed a field |
 | Observe | `events` | `kubectl get -l … -w` |
 
 ### 6.3 A management deployment
@@ -359,11 +351,11 @@ Done when: the core produces a plan for `pc1 — r1 — pc2` and the tests pass 
 - Render the plan into the shared CLI dialect, with a per-engine quirk table and engine-specific
   diagnostics.
 - Apply one command at a time into a command log. State from `ps --filter label` and `inspect`.
-- CLI: `netlab plan --engine <e>` prints the commands; `up`, `down`, `status`, `inspect <node>`
+- CLI: `networking-lab plan --engine <e>` prints the commands; `up`, `down`, `status`, `inspect <node>`
   (raw JSON), `exec <node>`, `log` (the command log).
 - `examples/sample.sh` driving every CLI command, as the template requires.
 
-- `netlab-base` image (§5.5): built locally from the project's Containerfile, used for all three
+- `networking-lab-base` image (§5.5): built locally from the project's Containerfile, used for all three
   nodes. A router with static routes needs only IP forwarding, not FRR.
 
 Done when: three nodes with static routes, "pc1 pings pc2", passes under **rootless podman and
@@ -372,8 +364,8 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 
 ### Phase 2: routing and drift
 
-- `netlab-router` (FRR, `vtysh` as the default terminal), `netlab-client`, `netlab-server`,
-  `netlab-ldap`, with the image contract check.
+- `networking-lab-router` (FRR, `vtysh` as the default terminal), `networking-lab-client`, `networking-lab-server`,
+  `networking-lab-ldap`, with the image contract check.
 - Multi-arch images published by CI; pull by default, build on request.
 - FRR routers (OSPF), config through `create` → `cp` → `start`.
 - Drift: compare observed `inspect` with the plan and report differences (behaviour per **OQ-1**).
@@ -404,7 +396,7 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - **OQ-7, plan before apply:** `up` does not ask. It prints each command as it runs, and `--dry-run`
   prints them all without running any.
 - **OQ-8, images:** Debian stable, never Alpine.
-- **OQ-9, repository:** this one. The last Vala version is commit `461369f`.
+- **OQ-9, repository:** this one.
 - **OQ-10, tools in the base image:** the full list.
 - **OQ-11, FRR:** Debian's package.
 - **OQ-12, OQ-13, OQ-14:** open. Images are built locally from Containerfiles inside the program, pinned to
@@ -423,4 +415,4 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - Drift covers what the engine and `ip addr` report. A change made inside a node, in `vtysh` say, is not
   noticed.
 - A stopped node loses its addresses and routes set from inside; `up` restores them.
-- There are no packages. The Debian, Fedora, Flatpak and macOS ones went with the Vala application.
+- There are no packages; it is built from source.
