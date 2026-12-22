@@ -2,8 +2,12 @@
 
 //! Topology, addressing and planning. Pure: nothing here does I/O or knows an engine.
 
+pub mod plan;
 pub mod topology;
 
+pub use plan::{
+    Diagnostic, Level, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Via, default_image, plan,
+};
 pub use topology::{
     Family, Kind, Link, LinkKind, Member, Node, ParseError, Position, Route, Routing, Topology,
 };
