@@ -19,7 +19,8 @@ and `Lab` (what runs) has a row here that names its command, or says why it has 
 - `App::mark_saved`: called after every edit is written, `networking-lab add FILE NODE` for one.
 - `App::is_dirty`: decides whether an edit is written, `networking-lab set FILE NODE` for one.
 - `App::apply`: `networking-lab add`, `remove`, `rename`, `move`, `connect`, `attach`, `detach`, `disconnect`
-- `App::apply_all`: `networking-lab set` and `set-link`, where several options undo as one.
+- `App::apply_all`: `networking-lab set` (kind, IP versions, routing, DHCP, commands, priority) and `set-link`
+  (subnets, VLANs, addresses), where several options undo as one.
 - `App::undo`: `networking-lab --session S undo FILE`
 - `App::redo`: `networking-lab --session S redo FILE`
 - `App::can_undo`: `networking-lab --format json` with any edit.

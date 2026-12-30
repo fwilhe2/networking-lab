@@ -10,7 +10,8 @@ Why Networking Lab is shaped the way it is, and what may come next. Sections 1 t
 was built from, after the shared-core template ([editor](https://github.com/fwilhe2/editor),
 `doc/architecture.md`). Section 9 records how its questions were answered.
 
-**Built:** the core, podman and docker, static and OSPF routing, the base and router images, drift,
+**Built:** the core, podman and docker, static and OSPF routing, switches with VLANs and a spanning tree,
+DHCP, the base and router images, drift,
 events, the command line (phases 0 to 2 below, without the client, server and LDAP images), and a GNOME
 shell (`doc/shells/gtk.md`). **Not built:** a terminal shell, and phase 4.
 
@@ -221,7 +222,7 @@ debian:trixie-slim
         ├── networking-lab-client   desktop-style host: DHCP client, ssh, ldap-utils
         ├── networking-lab-server   Caddy, a web server
         ├── networking-lab-ldap     OpenLDAP (slapd) with a seeded example directory
-        └── networking-lab-router   FRR, with vtysh as the Cisco-like CLI
+        └── networking-lab-router   FRR, with vtysh as its command line
 ```
 
 **networking-lab-base** has the tools you'd want on any node:
@@ -238,7 +239,7 @@ debian:trixie-slim
 The exact list is **OQ-10**.
 
 **networking-lab-router** installs FRR (OSPF, BGP, IS-IS and the rest; the daemons are enabled through
-`/etc/frr/daemons`). `vtysh` is FRR's Cisco-IOS-like CLI (`configure terminal`,
+`/etc/frr/daemons`). `vtysh` is FRR's command line (`configure terminal`,
 `show ip route`, `show ip ospf neighbor`). **Opening a terminal on a router starts `vtysh` by
 default**, with a plain shell one click away. The terminal command is set per node kind, so this is
 data, not a special case. Starting FRR in a container without systemd (`frrinit.sh` or `watchfrr`
@@ -384,8 +385,8 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 
 ### Phase 4 and later, each optional
 
-- More kinds of device than host, router and server (Caddy): a proxy or load balancer (Envoy), then DNS,
-  DHCP and LDAP (§5.5). A kind brings its image, a default configuration that can be edited like a
+- More kinds of device than host, router and server (Caddy): a proxy or load balancer (Envoy), then
+  LDAP (§5.5). A kind brings its image, a default configuration that can be edited like a
   router's, and a drawing of its own. Images stay Debian stable; Envoy is not in Debian, so where its
   package comes from has to be decided first.
 - A check that a server's service answers, not only the server.
@@ -421,8 +422,13 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 ## 10. Known gaps
 
 - nerdctl is accepted but has never been tried.
-- Hosts do not configure themselves from router advertisements (SLAAC). Podman turns it off inside
-  containers.
+- The kernel does not configure hosts from router advertisements (SLAAC). Podman turns it off inside
+  containers. A host with `dhcp = "client"` can, because dhcpcd does it.
+- A switch speaks the older spanning tree protocol, one for all VLANs. It has a bridge of the engine in every
+  cable, which keeps LACP and the usual LLDP frames to itself.
+- A router hands out addresses only on its own links. There is no relay.
+- Images from before DHCP lack dnsmasq and dhcpcd. The command that needs them says so, and
+  `networking-lab build` or `podman pull` helps.
 - There is no NAT64, so IPv6-only nodes cannot reach IPv4-only ones.
 - On docker, a /127 link is refused, because docker does not assign an all-zeros IPv6 address.
 - An image of your own is not checked for the tools a node needs. The first command that fails says so.

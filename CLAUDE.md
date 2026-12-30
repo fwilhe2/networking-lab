@@ -53,6 +53,11 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
   Anything beyond an ordinary open-source licence is the user's decision. Actions are named by commit, and
   every file carries SPDX lines (`doc/third-party.md`).
 
+- **A switch joins links into one LAN per VLAN** (`core/src/lan.rs`). Ask a `PlanInterface` for its `lan`, not
+  its `link`, to know who hears whom. A subnet is written once per VLAN.
+- **Nothing from other makers.** Symbols, texts and exercises are drawn and written here, from public standards.
+  No exam questions, and "Cisco" or "CCNA" only where `doc/ccna-practice.md` says what it is not.
+
 ## Things that cost time
 
 - The top of `engine/src/render.rs` lists how the engines differ. All of it was checked on real ones; add
@@ -70,6 +75,10 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - A process that follows the engine outlives a window that does not stop it.
 - tcpdump refuses an interface that is down, and ends when it goes down. `engine/src/capture.rs` restarts it.
 - The engine's bridge is a party on every link, with a MAC address of its own. It asks for addresses too.
+- That bridge has the top address of the subnet on podman, unless the plan needs it (`gateway_in_the_way`).
+- That bridge also eats frames to 01:80:c2:00:00:02 and :0e: no LACP, and LLDP only with another agent type.
+- Docker insists on a subnet, so a cable to a switch gets a placeholder, which is flushed.
+- Linux answers ARP for any address it has, on any interface. Two routers that share one need a rule.
 - FRR's daemons exit without `SYS_ADMIN`.
 - `nft` syntax and the like are only checked by the real-engine tests. Run them after changing `render.rs`.
 

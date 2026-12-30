@@ -33,9 +33,16 @@ file: its answer goes where it belongs. Older questions are in [design.md](desig
 8. **A fixed Rust version?** `grind` fixes it in `rust-toolchain.toml` and Dependabot moves it. *Until then:*
    CI takes the newest stable, so a new lint can fail a change that did not cause it.
 
+9. **How far should the exam practice go?** [ccna-practice.md](ccna-practice.md) lists what is missing. Port
+   security, DHCP snooping and a DHCP relay are possible with what is in Debian. Rapid spanning tree is
+   not in the kernel, and `mstpd` is not in Debian. LACP would need cables without the engine's bridge.
+10. **Is the note about Cisco's trademarks good enough?** It says there is no affiliation and why the names
+   appear. No lawyer has looked at it. *Until then:* the names are only in that guide, in the README's link to it,
+   and in this list.
+
 ## What next
 
-9. **Which comes first?** More kinds of device (a proxy, LDAP), larger networks that look real, or
+11. **Which comes first?** More kinds of device (a proxy, LDAP), larger networks that look real, or
    the views of the network's state in [shells/gtk.md](shells/gtk.md)? Larger networks need nothing new and
    teach the most, so they are the suggestion.
-10. **Where would Envoy come from?** It is not in Debian. HAProxy and nginx are.
+12. **Where would Envoy come from?** It is not in Debian. HAProxy and nginx are.

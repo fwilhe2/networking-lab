@@ -66,10 +66,11 @@ Five promises, each of which can be checked:
 
 | To | Do |
 |---|---|
-| add a node | click Host, Router or Server, or press H, R or S; it lands in free space |
+| add a node | click Host, Router, Server or Switch, or press H, R, S or L; it lands in free space |
 | connect | drag from the dot that appears on a node's edge to another node |
 | connect to something new | let go over empty space, and pick what it should be |
-| grow a cable into a switch | drop a node's cable on it |
+| let more nodes onto a cable | drop a node's cable on it |
+| put a cable in a VLAN | select it: the VLAN is below its subnets, and more than one makes a trunk |
 | arrange | drag; nodes snap into line with others and guides show it. Alt places freely |
 | rename, change, address | in the inspector, which applies on Enter |
 | place a file in a node | the plus beside Files. A generated one becomes yours when you change it |
@@ -91,12 +92,14 @@ closes. One that never worked stays and says why, and so does a log whose node s
 
 ## How it looks
 
-- **Nodes are tiles with a drawing on them,** a screen for a host, four arrows for a router and a rack for a server,
-  told apart by shape first and colour second. A tile is pale until its node runs, then it is filled. Starting
+- **Nodes are tiles with a drawing on them,** a screen for a host, a fork in the way for a router,
+  a box with ports for a switch and a rack for a server. All are drawn for this program. They are told apart by shape first and colour second. A tile is pale until its node runs, then it is filled. Starting
   a lab lights it up, node by node, in the order the engine really does it.
 - **Cables carry their subnets in the middle** and each end's host part where it plugs in: `.1` above the
   cable for IPv4, `::1` below it for IPv6. The parts that are the same are written once.
-- **A switch is a small box, and the outside is a cloud.** Neither is a node, so neither has a tile.
+- **A VLAN has a colour,** the same on every cable. A trunk is thick and grey, and names what it carries.
+- **A port that the spanning tree keeps closed** has a small sign at its end of the cable.
+- **A cable with more than two ends is a small box, and the outside is a cloud.** Neither is a node, so neither has a tile.
 - **A path is one line for each IP version,** marked 4 and 6, on the cables the packets take. While one is
   shown the addresses step back. Where it ends there is a cross, and the bar below says why in words.
   It is asked again every three seconds, so a change made in a terminal moves the line too.

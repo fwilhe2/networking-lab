@@ -5,7 +5,7 @@
 <h1 align="center">Networking Lab</h1>
 
 <p align="center">
-  Draw a network of hosts, routers and servers, run it in containers, and watch packets travel through it.<br>
+  Draw a network of hosts, switches, routers and servers, run it in containers, and watch packets travel through it.<br>
   IPv4 and IPv6 are equal citizens.
 </p>
 
@@ -18,6 +18,8 @@ with Debian's own tools, routers that speak OSPF, a web server at the end.
 - **Run it** on podman or docker, with one button or one command. Rootless podman is enough.
 - **Look inside.** A terminal on every node: `ping`, `tcpdump`, `curl`, `nft`, and `vtysh` on routers.
 - **See the packets,** whatever sent them, layer by layer, and what each router changes on the way.
+- **Build what offices have:** switches with VLANs, trunks and a spanning tree, DHCP, a firewall with NAT,
+  two gateways that share an address.
 - **Compare HTTP/1.1, 2 and 3:** the same page three times, over TCP and over UDP, and what each needs for it.
 - **Break it.** Pull a cable of the running lab, and watch the routers find another way, or see where a packet
   is lost and why.
@@ -25,6 +27,8 @@ with Debian's own tools, routers that speak OSPF, a web server at the end.
 | Each layer, and what a router changed | A ping from a terminal, into a pulled cable |
 |---|---|
 | ![The packet's seven layers. The TTL is 63 and was 64](doc/images/layers.png) | ![The ping stops on the last cable: nobody got it](doc/images/lost.png) |
+
+![A host asks who has an address. The switch passes the question on to three cables at once, with a VLAN tag](doc/images/switches.png)
 
 There is a window for GNOME and a command line, and both do the same things to the same labs. A network is
 a text file:
@@ -60,6 +64,7 @@ $ networking-lab packets examples/demo.toml pc1 ping -c1 pc2
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
 **Want to practise?** [The exercises](doc/exercises.md) are sixteen things to break and mend.
+**Learning for an exam** such as the CCNA? [What you can practise here](doc/ccna-practice.md), and what you cannot.
 
 ## Build and install
 
@@ -134,7 +139,7 @@ networking-lab status my.toml
 networking-lab path my.toml pc1 pc2    # which way packets go, and why they stop if they do
 networking-lab packets my.toml --layers pc1 ping -c1 pc2   # the packets a command sends, layer by layer
 networking-lab exec my.toml pc1        # a shell on the host
-networking-lab exec my.toml r1         # vtysh, a Cisco-like command line, on the router
+networking-lab exec my.toml r1         # vtysh, FRR's own command line, on the router
 ```
 
 Remove it:
@@ -144,8 +149,10 @@ networking-lab down my.toml
 ```
 
 More to start from in [`examples/`](examples): `demo`, `ospf` (routers that find their own routes),
-`ring` (two ways to the same server, so that one can break), `old-and-new` (IPv4-only and IPv6-only
-hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
+`ring` (two ways to the same server, so that one can break), `two-protocols` (OSPF and RIP disagree),
+`vlans` (two switches, two VLANs and a router between them), `dhcp` (hosts that ask for their addresses),
+`two-gateways` (a second router takes over), `firewall` (an access list and NAT), `old-and-new` (IPv4-only
+and IPv6-only hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 
 ## Commands
 
@@ -179,12 +186,15 @@ hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 
 | In `[nodes]` | |
 |---|---|
-| `kind` | `"host"`, `"router"`, or `"server"`: a host that answers on port 80 |
+| `kind` | `"host"`, `"router"`, `"switch"`, or `"server"`: a host that answers on port 80 |
 | `ip` | `"ipv4"` or `"ipv6"`, for a node that speaks only one |
 | `routing` | `"ospf"`, for routers that find their own routes |
+| `dhcp` | `"client"`, for a host that asks for its addresses, or `"server"`, for the router that hands out the planned ones |
 | `routes` | `["10.0.3.0/24 via 10.0.2.2"]`; the next hop of an IPv4 route may be IPv6 |
 | `gateway` | an address, or one per version; otherwise the first router on the node's links |
 | `image` | any image with `ip` and a shell, and FRR if it runs OSPF. A server with an image of your own gets no Caddyfile |
+| `run` | `"nft -f /etc/nftables.conf"`, or a list: commands for the node's shell once it is up |
+| `priority` | on a switch, for the spanning tree: the lowest becomes the root |
 | `files` | `{ "/etc/frr/frr.conf" = "…" }`; replaces a generated file, such as a server's `/etc/caddy/Caddyfile` |
 
 | In `[[links]]` | |
@@ -192,6 +202,8 @@ hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 | `subnet` | one, or one per version |
 | `members` | `["pc1", "r1"]`, or `{ pc1 = "auto", r1 = ["10.0.1.1", "2001:db8:1::1"] }` |
 | `name`, `kind` | optional; two members make a `"cable"`, more a `"segment"` |
+| `vlan` | on a switch, the VLAN of frames without a tag |
+| `vlans` | `[10, 20]` makes it a trunk, which carries these with a tag. A router gets a leg in each |
 | `external` | `true` connects it to the outside |
 
 `[images]` sets the image for a whole kind: `router = "my-frr:1"`.
