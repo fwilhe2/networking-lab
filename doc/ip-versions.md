@@ -180,6 +180,8 @@ Here the routes are written by hand. Data centres have BGP hand them out (RFC 89
 
 ## 5. Things to try
 
+[The exercises](exercises.md) go step by step. These are for exploring:
+
 - **Router advertisements.** Outside a lab, hosts seldom have IPv6 routes written by hand: routers
   announce themselves. Turn it on, wait a few seconds, and look at `ip -6 route` on `pc1`:
 
