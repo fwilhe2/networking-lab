@@ -1,0 +1,95 @@
+# The same networks, learned in two ways: which one does a router believe?
+#
+#               r2            OSPF knows this way
+#              /  \
+#     pc --- r1    r4 --- web
+#              \  /
+#               r3            RIP knows this one
+#
+# r1 hears of web's network from OSPF through r2, and from RIP through r3. The two cannot be
+# compared, for OSPF adds up costs and RIP counts routers. So a router trusts one kind of source
+# more than another. The number for that is the administrative distance, and the lowest wins:
+# 0 for its own cables, 1 for a route written by hand, 110 for OSPF, 120 for RIP.
+#
+#     networking-lab exec examples/two-protocols.toml r1 vtysh -c "show ip route"
+#     networking-lab exec examples/two-protocols.toml r1 vtysh -c "show ipv6 ripng"
+#     networking-lab unplug examples/two-protocols.toml r1-r2
+#     networking-lab path examples/two-protocols.toml pc web
+#
+# networking-lab writes the OSPF configuration. RIP is added by a script in each node that speaks it.
+name = "two-protocols"
+
+[nodes]
+pc = {}
+web = { kind = "server" }
+r2 = { kind = "router", routing = "ospf" }
+
+[nodes.r1]
+kind = "router"
+routing = "ospf"
+run = "sh /etc/rip.sh"
+files."/etc/rip.sh" = """
+/usr/lib/frr/ripd -d -A 127.0.0.1
+/usr/lib/frr/ripngd -d -A ::1
+sleep 1
+# Every 5 seconds and not every 30, so that you can watch.
+set -- -c "timers basic 5 15 10" -c "network eth0" -c "network eth2"
+vtysh -c "configure terminal" -c "router rip" "$@" -c "exit" -c "router ripng" "$@"
+"""
+
+[nodes.r3]
+kind = "router"
+run = "sh /etc/rip.sh"
+files."/etc/rip.sh" = """
+/usr/lib/frr/ripd -d -A 127.0.0.1
+/usr/lib/frr/ripngd -d -A ::1
+sleep 1
+# Every 5 seconds and not every 30, so that you can watch.
+set -- -c "timers basic 5 15 10" -c "network eth0" -c "network eth1"
+vtysh -c "configure terminal" -c "router rip" "$@" -c "exit" -c "router ripng" "$@"
+"""
+
+[nodes.r4]
+kind = "router"
+routing = "ospf"
+run = "sh /etc/rip.sh"
+files."/etc/rip.sh" = """
+/usr/lib/frr/ripd -d -A 127.0.0.1
+/usr/lib/frr/ripngd -d -A ::1
+sleep 1
+# Every 5 seconds and not every 30, so that you can watch.
+set -- -c "timers basic 5 15 10" -c "network eth1" -c "network eth2"
+vtysh -c "configure terminal" -c "router rip" "$@" -c "exit" -c "router ripng" "$@"
+"""
+
+[[links]]
+subnet = ["10.95.1.0/24", "2001:db8:f01::/64"]
+members = ["r1", "pc"]
+
+[[links]]
+subnet = ["10.95.12.0/24", "2001:db8:f12::/64"]
+members = ["r1", "r2"]
+
+[[links]]
+subnet = ["10.95.13.0/24", "2001:db8:f13::/64"]
+members = ["r1", "r3"]
+
+[[links]]
+subnet = ["10.95.24.0/24", "2001:db8:f24::/64"]
+members = ["r2", "r4"]
+
+[[links]]
+subnet = ["10.95.34.0/24", "2001:db8:f34::/64"]
+members = ["r3", "r4"]
+
+[[links]]
+subnet = ["10.95.4.0/24", "2001:db8:f04::/64"]
+members = ["r4", "web"]
+
+[layout]
+pc = { x = 0, y = 0 }
+r1 = { x = 180, y = 0 }
+r2 = { x = 360, y = -120 }
+r3 = { x = 360, y = 120 }
+r4 = { x = 540, y = 0 }
+web = { x = 720, y = 0 }

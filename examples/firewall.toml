@@ -1,0 +1,93 @@
+# An access list and address translation, on the router between an office and the outside.
+#
+# The rules are in edge's /etc/nftables.conf, which is what Linux routers use. They say:
+#
+# - The office may go anywhere, and answers may come back.
+# - Guests may ask for web pages and for nothing else, and not from the office.
+# - From outside, only web's page can be had, at the router's own address and port 8080.
+# - IPv4 leaves with the router's address (NAT). IPv6 keeps its own, and so needs the rules all the
+#   more: nothing hides behind the router.
+#
+#     networking-lab exec examples/firewall.toml guest ping -c1 -W2 site
+#     networking-lab packets examples/firewall.toml guest ping -4 -c1 -W2 site
+#     networking-lab exec examples/firewall.toml edge nft list ruleset
+#     networking-lab exec examples/firewall.toml edge conntrack -L
+name = "firewall"
+
+[nodes]
+pc = {}
+guest = {}
+web = { kind = "server" }
+site = { kind = "server" }
+# It knows the way to IPv6 in the office. The IPv4 networks there are private: it has no route.
+isp = { kind = "router", routes = [
+  "2001:db8:d01::/64 via 2001:db8:d09::1",
+  "2001:db8:d02::/64 via 2001:db8:d09::1",
+  "2001:db8:d03::/64 via 2001:db8:d09::1",
+] }
+
+[nodes.edge]
+kind = "router"
+gateway = ["10.93.9.2", "2001:db8:d09::2"]
+run = "nft -f /etc/nftables.conf"
+files."/etc/nftables.conf" = """
+flush ruleset
+
+table inet filter {
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iifname "eth0" accept comment "the office"
+    iifname "eth1" oifname "eth3" tcp dport { 80, 443 } counter accept comment "guests: the web"
+    iifname "eth3" oifname "eth2" tcp dport 80 counter accept comment "outside: our page"
+    # An IPv6 network works badly without its error messages.
+    meta l4proto ipv6-icmp icmpv6 type { packet-too-big, time-exceeded, parameter-problem } accept
+    counter comment "everything else"
+  }
+}
+
+table ip nat {
+  chain prerouting {
+    type nat hook prerouting priority dstnat;
+    iifname "eth3" tcp dport 8080 dnat to 10.93.3.2:80
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat;
+    oifname "eth3" masquerade
+  }
+}
+"""
+
+[[links]]
+name = "office"
+subnet = ["10.93.1.0/24", "2001:db8:d01::/64"]
+members = ["edge", "pc"]
+
+[[links]]
+name = "guests"
+subnet = ["10.93.2.0/24", "2001:db8:d02::/64"]
+members = ["edge", "guest"]
+
+[[links]]
+name = "dmz"
+subnet = ["10.93.3.0/24", "2001:db8:d03::/64"]
+members = ["edge", "web"]
+
+[[links]]
+name = "line"
+subnet = ["10.93.9.0/24", "2001:db8:d09::/64"]
+members = ["edge", "isp"]
+
+[[links]]
+name = "outside"
+subnet = ["10.93.10.0/24", "2001:db8:d10::/64"]
+members = ["isp", "site"]
+
+[layout]
+pc = { x = 0, y = -160 }
+guest = { x = 0, y = 0 }
+web = { x = 0, y = 160 }
+edge = { x = 260, y = 0 }
+isp = { x = 480, y = 0 }
+site = { x = 700, y = 0 }

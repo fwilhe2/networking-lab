@@ -1,0 +1,88 @@
+# Two routers that share one address, so that the office keeps its way out when one of them fails.
+#
+# pc sends everything to .254, which is neither r1 nor r2 but whichever of them leads. They settle
+# that with VRRP, an open standard. r1 leads, because its priority is higher. Stop it, and r2 takes
+# over the address, and the MAC address with it, so that pc notices nothing:
+#
+#     networking-lab exec examples/two-gateways.toml r2 vtysh -c "show vrrp"
+#     networking-lab path examples/two-gateways.toml pc web
+#     networking-lab unplug examples/two-gateways.toml office r1
+#     networking-lab path examples/two-gateways.toml pc web
+#
+# FRR speaks VRRP but does not make the interfaces that carry the shared address, so /etc/vrrp.sh
+# does: one per IP version, each with the MAC address that the standard sets aside for the group.
+name = "two-gateways"
+
+[nodes]
+pc = { gateway = ["10.92.1.254", "2001:db8:c01::fe"] }
+r3 = { kind = "router", routing = "ospf" }
+web = { kind = "server" }
+
+[nodes.r1]
+kind = "router"
+routing = "ospf"
+run = "sh /etc/vrrp.sh 200"
+files."/etc/vrrp.sh" = """
+set -e
+carrier() { # NAME MAC ADDRESS...
+  ip link add "$1" link eth0 type macvlan mode bridge
+  ip link set "$1" address "$2" up
+  for a in $3 $4; do ip address add "$a" dev "$1"; done
+}
+carrier vrrp4 00:00:5e:00:01:0a 10.92.1.254/24
+carrier vrrp6 00:00:5e:00:02:0a fe80::fe/64 2001:db8:c01::fe/64
+# Linux answers for any address it has, on any interface. Only the shared one may answer for this.
+nft 'table arp vrrp { chain in { type filter hook input priority 0;
+  iifname "eth0" arp operation request arp daddr ip 10.92.1.254 drop; }; }'
+/usr/lib/frr/vrrpd -d -A 127.0.0.1
+sleep 1
+vtysh -c "configure terminal" -c "interface eth0" -c "vrrp 10" -c "vrrp 10 priority $1" \\
+  -c "vrrp 10 ip 10.92.1.254" -c "vrrp 10 ipv6 fe80::fe" -c "vrrp 10 ipv6 2001:db8:c01::fe"
+"""
+
+[nodes.r2]
+kind = "router"
+routing = "ospf"
+run = "sh /etc/vrrp.sh 100"
+files."/etc/vrrp.sh" = """
+set -e
+carrier() { # NAME MAC ADDRESS...
+  ip link add "$1" link eth0 type macvlan mode bridge
+  ip link set "$1" address "$2" up
+  for a in $3 $4; do ip address add "$a" dev "$1"; done
+}
+carrier vrrp4 00:00:5e:00:01:0a 10.92.1.254/24
+carrier vrrp6 00:00:5e:00:02:0a fe80::fe/64 2001:db8:c01::fe/64
+# Linux answers for any address it has, on any interface. Only the shared one may answer for this.
+nft 'table arp vrrp { chain in { type filter hook input priority 0;
+  iifname "eth0" arp operation request arp daddr ip 10.92.1.254 drop; }; }'
+/usr/lib/frr/vrrpd -d -A 127.0.0.1
+sleep 1
+vtysh -c "configure terminal" -c "interface eth0" -c "vrrp 10" -c "vrrp 10 priority $1" \\
+  -c "vrrp 10 ip 10.92.1.254" -c "vrrp 10 ipv6 fe80::fe" -c "vrrp 10 ipv6 2001:db8:c01::fe"
+"""
+
+[[links]]
+name = "office"
+subnet = ["10.92.1.0/24", "2001:db8:c01::/64"]
+members = ["pc", "r1", "r2"]
+
+[[links]]
+subnet = ["10.92.2.0/24", "2001:db8:c02::/64"]
+members = ["r1", "r3"]
+
+[[links]]
+subnet = ["10.92.3.0/24", "2001:db8:c03::/64"]
+members = ["r2", "r3"]
+
+[[links]]
+subnet = ["10.92.4.0/24", "2001:db8:c04::/64"]
+members = ["r3", "web"]
+
+[layout]
+pc = { x = 0, y = 0 }
+office = { x = 180, y = 0 }
+r1 = { x = 360, y = -120 }
+r2 = { x = 360, y = 120 }
+r3 = { x = 560, y = 0 }
+web = { x = 760, y = 0 }

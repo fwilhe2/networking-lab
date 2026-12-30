@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_networking-lab");
 
@@ -154,7 +155,7 @@ fn a_lab_is_closed_and_a_script_run_by_hand_is_adopted() {
     // Its neighbours still know a node that was made again. With another MAC address they would
     // send to the old one for most of a minute.
     lab.ok(&["up", lab.path(), "--recreate", "r1", "--yes"]);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     while ways(&lab, "pc1", "pc2") != ["r1 pc2"] {
         assert!(start.elapsed().as_secs() < 10, "{:?}", ways(&lab, "pc1", "pc2"));
     }
@@ -186,6 +187,19 @@ fn ways(lab: &Lab, from: &str, to: &str) -> Vec<String> {
     paths.as_array().unwrap().iter().map(way).collect()
 }
 
+/// Waits until packets go this way over both IP versions.
+fn until(lab: &Lab, from: &str, to: &str, way: &str) {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let now = ways(lab, from, to);
+        if now == [way; 2] {
+            return;
+        }
+        assert!(Instant::now() < end, "{way}: {now:?}");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 /// The senders on the way of each packet that a command sets off, and what the packet is.
 fn travels(lab: &Lab, command: &[&str]) -> Vec<String> {
     let out = lab.ok(&[&["--format", "json", "packets", lab.path()], command].concat());
@@ -208,7 +222,7 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
             if ways(&lab, from, to) == [wanted, wanted] {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs(1));
         }
         assert_eq!(ways(&lab, from, to), [wanted, wanted]);
     };
@@ -243,7 +257,7 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     let text = lab.ok(&["packets", lab.path(), "pc1", "bash", "-c", "sleep 2; ping -c1 srv"]);
     assert!(text.trim_start().starts_with("0.000 ms"), "hidden greetings do not start the clock: {text}");
     // It ends on its own when nobody reads it any more, which a busy machine takes a moment for.
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     while !lab.exec("r1", &["pgrep", "tcpdump"]).stdout.is_empty() {
         let all = || lab.ok(&["exec", lab.path(), "r1", "ps", "-eo", "stat,pid,ppid,args"]);
         assert!(start.elapsed().as_secs() < 10, "tcpdump outlives the command that wanted it:\n{}", all());
@@ -334,4 +348,52 @@ fn hosts_ask_for_their_addresses_and_keep_them() {
     lab.ok(&["unplug", lab.path(), "sw1-phone", "phone"]);
     lab.ok(&["plug", lab.path(), "sw1-phone", "phone"]);
     lab.ok(&["check", lab.path(), "--wait", "40"]);
+}
+
+/// Two routers share an address. The host that sends to it does not notice which one has it.
+#[test]
+fn a_second_gateway_takes_over() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "two-gateways");
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+    until(&lab, "pc", "web", "r1 r3 web");
+    // By the shared MAC address, and not by the router's own.
+    let known = lab.exec("pc", &["ip", "neigh"]).stdout;
+    let known = String::from_utf8_lossy(&known);
+    assert!(known.contains("00:00:5e:00:01:0a") && known.contains("00:00:5e:00:02:0a"), "{known}");
+    lab.ok(&["unplug", lab.path(), "office", "r1"]);
+    until(&lab, "pc", "web", "r2 r3 web");
+}
+
+#[test]
+fn a_firewall_lets_through_what_its_rules_say() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "firewall");
+    lab.ok(&["up", lab.path()]);
+    for v in ["-4", "-6"] {
+        let web = |from, url: &str| {
+            let out = lab.exec(from, &["curl", v, "-sS", "-m2", "--retry", "3", "--retry-connrefused", url]);
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        assert!(web("pc", "http://web/").0 && web("guest", "http://site/").0);
+        assert!(!lab.exec("guest", &["ping", v, "-c1", "-W1", "site"]).status.success(), "only the web");
+        assert!(!lab.exec("site", &["ping", v, "-c1", "-W1", "pc"]).status.success(), "nobody asked");
+        let (_, says) = web("pc", "http://site/");
+        // IPv4 comes from the router's address, IPv6 from its own.
+        assert_eq!(says.contains("93.9.1,"), v == "-4", "{says}");
+    }
+}
+
+#[test]
+fn rip_is_believed_when_ospf_has_nothing_to_say() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "two-protocols");
+    lab.ok(&["up", lab.path()]);
+    until(&lab, "pc", "web", "r1 r2 r4 web");
+    let routes = lab.exec("r1", &["vtysh", "-c", "show ip route rip"]).stdout;
+    let routes = String::from_utf8_lossy(&routes);
+    assert!(routes.contains("[120/"), "it knows the other way as well: {routes}");
+    lab.ok(&["unplug", lab.path(), "r1-r2"]);
+    until(&lab, "pc", "web", "r1 r3 r4 web");
 }
