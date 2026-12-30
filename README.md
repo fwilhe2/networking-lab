@@ -41,6 +41,9 @@ You need
 - current stable [Rust](https://rustup.rs)
 - podman, or docker 28 or later. Rootless podman works and needs no socket or service.
 
+On Debian, Ubuntu and Fedora, `scripts/install-deps.sh` installs all of it, and what the GNOME
+application needs. It asks before it changes anything, and leaves a Rust you already have alone.
+
 ```sh
 git clone https://github.com/fwilhe2/networking-lab
 cd networking-lab
@@ -57,8 +60,9 @@ security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or
 
 ### The GNOME application
 
-It needs GTK 4.12 and libadwaita 1.5, with their development packages to build it: `gtk4-devel
-libadwaita-devel` on Fedora, `libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu.
+It needs GTK 4.12 and libadwaita 1.5, with their development packages to build it:
+`scripts/install-deps.sh` installs them, or `gtk4-devel libadwaita-devel` on Fedora and
+`libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu.
 
 ```sh
 cargo install --locked --path ui_gtk

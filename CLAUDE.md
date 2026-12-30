@@ -10,6 +10,7 @@ shared core with native shells after the `fwilhe2/editor` template: the command 
 ## Commands
 
 ```sh
+scripts/install-deps.sh                               # everything needed, on Debian and Fedora
 scripts/check.sh                                      # what CI runs without an engine
 cargo test -p networking-lab-core edit                # one crate, one module
 cargo run -- plan examples/demo.toml

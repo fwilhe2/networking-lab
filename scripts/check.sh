@@ -12,5 +12,5 @@ if pkg-config --exists 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5' 2>/dev/null; then
     cargo clippy -p networking-lab-gtk --all-targets --locked -- -D warnings
     cargo test -p networking-lab-gtk --locked
 else
-    echo "skipped: networking-lab-gtk, which needs libgtk-4-dev and libadwaita-1-dev" >&2
+    echo "skipped: networking-lab-gtk, which needs GTK; scripts/install-deps.sh installs it" >&2
 fi
