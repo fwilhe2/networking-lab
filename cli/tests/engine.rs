@@ -125,6 +125,14 @@ fn a_lab_is_closed_and_a_script_run_by_hand_is_adopted() {
     lab.ok(&["up", lab.path(), "--recreate", "pc1", "--yes"]);
     assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
     lab.ok(&["check", lab.path()]);
+
+    // Its neighbours still know a node that was made again. With another MAC address they would
+    // send to the old one for most of a minute.
+    lab.ok(&["up", lab.path(), "--recreate", "r1", "--yes"]);
+    let start = std::time::Instant::now();
+    while ways(&lab, "pc1", "pc2") != ["r1 pc2"] {
+        assert!(start.elapsed().as_secs() < 10, "{:?}", ways(&lab, "pc1", "pc2"));
+    }
 }
 
 #[test]

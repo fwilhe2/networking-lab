@@ -172,7 +172,7 @@ fn reason(plan: &Plan, path: &Path, from: &PlanNode, ask: &Ask) -> Result<String
             return Ok(format!("{} has no route back to {source}", next.name));
         }
         if next.name == path.to {
-            return Ok(format!("{} sends it to {}, and no answer comes back", at.name, next.name));
+            return Ok(format!("nothing answers after {last}, although there is a route all the way"));
         }
         at = next;
     }
@@ -398,6 +398,17 @@ mod tests {
             &[("r3", &format!("route get {to}"), on), ("srv", "link show dev eth0", gone)],
         );
         assert_eq!(path.reason.as_deref(), Some("srv is not running"));
+    }
+
+    /// A firewall, for one. The routes say nothing about it, and neither may we.
+    #[test]
+    fn silence_without_a_reason_is_said_to_be_that() {
+        let to = address("srv", "right", Family::V4);
+        let out = lines(&[&format!("{}  0.1 ms", address("r3", "core", Family::V4))]);
+        let on = say(0, r#"[{"dev":"eth2"}]"#, "");
+        let path = look(Family::V4, out, &[("r3", &format!("route get {to}"), on)]);
+        let says = "nothing answers after r3, although there is a route all the way";
+        assert_eq!(path.reason.as_deref(), Some(says));
     }
 
     #[test]

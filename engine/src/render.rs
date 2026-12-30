@@ -115,12 +115,21 @@ pub fn render(plan: &Plan, flavor: Flavor) -> Artifact {
     r.out
 }
 
-/// The digest a node's container carries when it matches the plan. Stable across runs, versions and machines, unlike the standard library's hasher. (FNV-1a)
+/// FNV-1a. Stable across runs, versions and machines, unlike the standard library's hasher.
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3))
+}
+
+/// The digest a node's container carries when it matches the plan.
 pub fn node_digest(node: &PlanNode) -> String {
-    let text = serde_json::to_string(node).expect("a plan is plain data");
-    let hash =
-        text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    format!("{hash:016x}")
+    format!("{:016x}", hash(&serde_json::to_string(node).expect("a plan is plain data")))
+}
+
+/// The same for a node each time it is made. Its neighbours remember it, and would send to the old
+/// one for most of a minute. The first byte says that no manufacturer gave it out.
+fn mac(lab: &str, node: &str, link: &str) -> String {
+    let [.., a, b, c, d, e] = hash(&format!("{lab}/{node}/{link}")).to_be_bytes();
+    format!("02:{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}")
 }
 
 /// The subnets label a network carries when it matches the plan.
@@ -317,7 +326,7 @@ impl Renderer<'_> {
             let plan = self.plan;
             let net = plan.networks.iter().find(|n| n.name == i.link).expect("links become networks");
             let (addresses, after) = self.interface(node, net, i);
-            args.extend(["--network".into(), self.attachment(&i.link, &i.name, &addresses)]);
+            args.extend(["--network".into(), self.attachment(&node.name, &i.link, &i.name, &addresses)]);
             configure.extend(after);
         }
         if node.interfaces.is_empty() {
@@ -386,11 +395,14 @@ impl Renderer<'_> {
         (ask, after)
     }
 
-    fn attachment(&self, link: &str, interface: &str, addresses: &[IpAddr]) -> String {
+    fn attachment(&self, node: &str, link: &str, interface: &str, addresses: &[IpAddr]) -> String {
         let name = network_name(&self.plan.lab, link);
+        let mac = mac(&self.plan.lab, node, link);
         let mut out = match self.flavor {
-            Flavor::Podman => format!("{name}:interface_name={interface}"),
-            _ => format!("name={name},driver-opt=com.docker.network.endpoint.ifname={interface}"),
+            Flavor::Podman => format!("{name}:interface_name={interface},mac={mac}"),
+            _ => format!(
+                "name={name},driver-opt=com.docker.network.endpoint.ifname={interface},mac-address={mac}"
+            ),
         };
         for a in addresses {
             let key = if a.is_ipv4() { "ip" } else { "ip6" };
@@ -507,15 +519,27 @@ mod tests {
     fn interfaces_are_named_and_addressed_at_create() {
         let podman = line(&lines(DEMO, Flavor::Podman), &["create --name demo-r1"]);
         assert!(
-            podman.contains("--network demo-pc1-r1:interface_name=eth0,ip=10.0.1.1,ip6=2001:db8:1::1"),
+            podman.contains("--network demo-pc1-r1:interface_name=eth0,mac=02:5b:fd:8b:4b:c5,ip=10.0.1.1,ip6=2001:db8:1::1"),
             "{podman}"
         );
-        assert!(podman.contains("--network demo-r1-pc2:interface_name=eth1,ip=10.0.2.1"), "{podman}");
+        assert!(
+            podman.contains("--network demo-r1-pc2:interface_name=eth1,mac=02:7f:ab:29:3f:e6,ip=10.0.2.1"),
+            "{podman}"
+        );
         let docker = line(&lines(DEMO, Flavor::Docker), &["create --name demo-r1"]);
         assert!(
-            docker.contains("--network name=demo-pc1-r1,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.0.1.1,ip6=2001:db8:1::1"),
+            docker.contains("--network name=demo-pc1-r1,driver-opt=com.docker.network.endpoint.ifname=eth0,mac-address=02:5b:fd:8b:4b:c5,ip=10.0.1.1,ip6=2001:db8:1::1"),
             "{docker}"
         );
+    }
+
+    #[test]
+    fn a_mac_address_belongs_to_one_place_in_one_lab() {
+        let one = mac("demo", "r1", "pc1-r1");
+        for other in [mac("demo", "r1", "r1-pc2"), mac("demo", "pc1", "pc1-r1"), mac("other", "r1", "pc1-r1")]
+        {
+            assert_ne!(one, other);
+        }
     }
 
     #[test]
