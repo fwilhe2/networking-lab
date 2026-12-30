@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::net::IpAddr;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,6 +31,9 @@ use crate::render::{
     FILE, HOSTS_MARK, LABEL_DIGEST, LABEL_KIND, LABEL_LAB, LABEL_LINK, LABEL_NODE, LABEL_SUBNETS, Role, Step,
     container_name, host_lines, network_name, node_digest, plug_steps, render, subnets_label,
 };
+
+/// How many nodes are made at the same time.
+const AT_ONCE: usize = 4;
 
 type Result<T = ()> = std::result::Result<T, EngineError>;
 
@@ -374,7 +378,7 @@ impl Lab {
             }
         }
 
-        for step in &steps {
+        let run = |step: &Step| {
             let run = match &step.role {
                 Role::CreateNetwork(n) => !has_network(n),
                 Role::CreateContainer(c) | Role::Prepare(c) => find(c).is_none(),
@@ -387,13 +391,30 @@ impl Lab {
                     is.is_none_or(|is| *is != wanted.into_iter().collect())
                 }
             };
-            if run {
-                self.run(step)?;
+            if run { self.run(step) } else { Ok(()) }
+        };
+        let (networks, nodes): (Vec<_>, Vec<_>) =
+            steps.iter().partition(|s| matches!(s.role, Role::CreateNetwork(_)));
+        networks.into_iter().try_for_each(run)?;
+        // With the networks there no node waits for another, so several are made at a time. The
+        // steps of one stay in order.
+        let nodes: Vec<_> = nodes.chunk_by(|_, b| !matches!(b.role, Role::CreateContainer(_))).collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            while let Some(node) = nodes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Err(e) = node.iter().try_for_each(|s| run(s)) {
+                    // The others stop after the node they are at.
+                    next.store(nodes.len(), Ordering::Relaxed);
+                    return Err(e);
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        thread::scope(|s| {
+            let threads: Vec<_> = (0..AT_ONCE.min(nodes.len())).map(|_| s.spawn(work)).collect();
+            threads.into_iter().map(|t| t.join().expect("running a command does not panic")).collect()
+        })
     }
-
     fn run(&self, step: &Step) -> Result {
         // Creating a container may pull its image.
         let timeout = if matches!(step.role, Role::CreateContainer(_)) { SLOW } else { QUICK };
