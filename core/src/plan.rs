@@ -137,6 +137,21 @@ impl Plan {
     pub fn node(&self, name: &str) -> Option<&PlanNode> {
         self.nodes.iter().find(|n| n.name == name)
     }
+
+    /// What a node calls the others, for its `/etc/hosts`. Of a node with several addresses it
+    /// gets those on a link both are on, or else the first of each kind.
+    pub fn names(&self, node: &str) -> Vec<(&str, IpAddr)> {
+        let Some(me) = self.node(node) else { return Vec::new() };
+        let mut out = Vec::new();
+        for other in self.nodes.iter().filter(|n| n.name != node) {
+            for family in Family::ALL {
+                let shared = other.interfaces.iter().filter(|i| me.interface_on(&i.link).is_some());
+                let near = shared.filter_map(|i| i.address(family)).map(|a| a.addr()).next();
+                out.extend(near.or(other.address(family)).map(|a| (other.name.as_str(), a)));
+            }
+        }
+        out
+    }
 }
 
 /// The project's own image for a kind. Images are data: a topology overrides them per kind and
@@ -488,6 +503,25 @@ mod tests {
     }
 
     const DEMO: &str = include_str!("../../examples/demo.toml");
+
+    #[test]
+    fn every_node_has_a_name_for_every_other_and_the_nearest_address() {
+        let p = plan(&include_str!("../../examples/ring.toml").parse().unwrap());
+        let of = |asks: &str, name: &str| -> Vec<String> {
+            let all = p.names(asks).into_iter();
+            all.filter(|(n, _)| *n == name).map(|(_, a)| a.to_string()).collect()
+        };
+        assert_eq!(of("pc1", "srv"), ["10.80.3.2", "2001:db8:803::2"]);
+        // r3 has three addresses of each kind. The one on a shared link needs no way there.
+        assert_eq!(of("r1", "r3"), ["10.80.13.2", "2001:db8:813::2"]);
+        assert_eq!(of("r2", "r3"), ["10.80.23.2", "2001:db8:823::2"]);
+        assert!(of("pc1", "pc1").is_empty(), "the engine writes that one");
+        assert!(p.names("nobody").is_empty());
+
+        let p = plan(&include_str!("../../examples/old-and-new.toml").parse().unwrap());
+        let new: Vec<_> = p.names("old").into_iter().filter(|(n, _)| *n == "new").collect();
+        assert!(matches!(new[..], [(_, IpAddr::V6(_))]), "a name says what there is, not what can be used");
+    }
 
     #[test]
     fn routers_get_the_low_address_of_both_families() {

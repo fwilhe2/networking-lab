@@ -50,6 +50,8 @@ pub enum Role {
     Start(String),
     /// Sets something that is gone when the container stops.
     Configure(String),
+    /// Writes the lab's lines in `/etc/hosts`, which change with any node of the lab.
+    Names(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +115,23 @@ pub fn render(plan: &Plan, flavor: Flavor) -> Artifact {
         r.node(node);
     }
     r.out
+}
+
+/// Ends the lines of `/etc/hosts` that belong to the lab. All others are left alone.
+pub const HOSTS_MARK: &str = "# lab";
+
+/// The lines a node's `/etc/hosts` has for the others.
+pub fn host_lines(plan: &Plan, node: &str) -> Vec<String> {
+    plan.names(node).iter().map(|(name, address)| format!("{address} {name} {HOSTS_MARK}")).collect()
+}
+
+/// An engine's own name server only knows who is on the same network. The file is mounted, so it
+/// can be written but not replaced.
+fn hosts_command(lines: Vec<String>) -> Vec<String> {
+    let script = format!(
+        "others=$(grep -v '{HOSTS_MARK}$' /etc/hosts); printf '%s\\n' \"$others\" \"$@\" > /etc/hosts"
+    );
+    [strings(&["sh", "-c", &script, "hosts"]), lines].concat()
 }
 
 /// FNV-1a. Stable across runs, versions and machines, unlike the standard library's hasher.
@@ -361,6 +380,11 @@ impl Renderer<'_> {
             let args = [strings(&["exec", &c]), command].concat();
             self.step(args, format!("{}: {why}", node.name), Role::Configure(c.clone()));
         }
+        let lines = host_lines(self.plan, &node.name);
+        if !lines.is_empty() {
+            let args = [strings(&["exec", &c]), hosts_command(lines)].concat();
+            self.step(args, format!("{}: the names of the others", node.name), Role::Names(c));
+        }
     }
 
     /// The addresses to ask the engine for, and what to run once the node is up.
@@ -531,6 +555,15 @@ mod tests {
             docker.contains("--network name=demo-pc1-r1,driver-opt=com.docker.network.endpoint.ifname=eth0,mac-address=02:5b:fd:8b:4b:c5,ip=10.0.1.1,ip6=2001:db8:1::1"),
             "{docker}"
         );
+    }
+
+    #[test]
+    fn a_node_is_told_the_names_of_all_others() {
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let pc1 = line(&lines(DEMO, flavor), &["exec demo-pc1", "/etc/hosts"]);
+            assert!(pc1.contains(" 10.0.2.2 pc2 # lab 2001:db8:2::2 pc2 # lab"), "{pc1}");
+            assert!(!pc1.contains(" pc1 #"), "{pc1}");
+        }
     }
 
     #[test]

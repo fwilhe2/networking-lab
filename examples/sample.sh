@@ -61,7 +61,7 @@ lab build networking-lab-router:trixie
 lab up "$file"
 lab check "$file" --wait 40
 lab status "$file"
-lab exec "$file" pc ping -c1 2001:db8:502::80
+lab exec "$file" pc ping -c1 web
 lab exec "$file" r1 vtysh -c "show ipv6 ospf6 neighbor"
 lab path "$file" pc web
 

@@ -25,8 +25,8 @@ use serde_json::Value;
 use crate::engine::{Engine, EngineError, QUICK, SLOW};
 use crate::path::{Path, is_up, trace};
 use crate::render::{
-    FILE, LABEL_DIGEST, LABEL_KIND, LABEL_LAB, LABEL_LINK, LABEL_NODE, LABEL_SUBNETS, Role, Step,
-    container_name, network_name, node_digest, plug_steps, render, subnets_label,
+    FILE, HOSTS_MARK, LABEL_DIGEST, LABEL_KIND, LABEL_LAB, LABEL_LINK, LABEL_NODE, LABEL_SUBNETS, Role, Step,
+    container_name, host_lines, network_name, node_digest, plug_steps, render, subnets_label,
 };
 
 type Result<T = ()> = std::result::Result<T, EngineError>;
@@ -53,6 +53,8 @@ pub struct SeenNode {
     pub digest: String,
     /// The engine's names of the networks it is attached to.
     pub networks: BTreeSet<String>,
+    /// The lab's lines in its `/etc/hosts`. None when they cannot be asked for.
+    pub hosts: Option<BTreeSet<String>>,
     /// None when they cannot be asked for: it is not running, or its image has no `ip`.
     pub interfaces: Option<Vec<SeenInterface>>,
     /// The engine's `inspect`, untouched.
@@ -221,7 +223,7 @@ impl Lab {
         if with_addresses {
             thread::scope(|s| {
                 for n in nodes.iter_mut().filter(|n| n.is_running()) {
-                    s.spawn(|| n.interfaces = self.interfaces(&n.container));
+                    s.spawn(|| (n.interfaces, n.hosts) = self.look_inside(&n.container).unzip());
                 }
             });
         }
@@ -229,9 +231,14 @@ impl Lab {
         Ok(nodes)
     }
 
-    fn interfaces(&self, container: &str) -> Option<Vec<SeenInterface>> {
-        let out = self.engine.read(&strings(&["exec", container, "ip", "-j", "addr"])).ok()?;
-        let list: Vec<Value> = serde_json::from_str(&out.stdout).ok()?;
+    /// One question for both, because each costs a new process in the node.
+    fn look_inside(&self, container: &str) -> Option<(Vec<SeenInterface>, BTreeSet<String>)> {
+        let script = format!("ip -j addr; grep '{HOSTS_MARK}$' /etc/hosts");
+        let out = self.engine.read(&strings(&["exec", container, "sh", "-c", &script])).ok()?;
+        let mut answers = serde_json::Deserializer::from_str(&out.stdout).into_iter::<Vec<Value>>();
+        let list = answers.next()?.ok()?;
+        let hosts = out.stdout[answers.byte_offset()..].lines().filter(|l| !l.is_empty());
+        let hosts = hosts.map(str::to_string).collect();
         let read = |i: &Value| SeenInterface {
             name: text(&i["ifname"]),
             up: is_up(i),
@@ -245,7 +252,7 @@ impl Lab {
                 })
                 .collect(),
         };
-        Some(list.iter().map(read).filter(|i| i.name != "lo").collect())
+        Some((list.iter().map(read).filter(|i| i.name != "lo").collect(), hosts))
     }
 
     fn networks(&self, label: &str) -> Result<Vec<SeenNetwork>> {
@@ -350,6 +357,13 @@ impl Lab {
                 Role::CreateNetwork(n) => !has_network(n),
                 Role::CreateContainer(c) | Role::Prepare(c) => find(c).is_none(),
                 Role::Start(c) | Role::Configure(c) => find(c).is_none_or(|n| !n.is_running()),
+                // The one thing kept up to date in a node that runs: who else there is.
+                Role::Names(c) => {
+                    let is = find(c).filter(|n| n.is_running()).and_then(|n| n.hosts.as_ref());
+                    let node = plan.nodes.iter().find(|n| container_name(&plan.lab, &n.name) == *c);
+                    let wanted = node.map(|n| host_lines(plan, &n.name)).unwrap_or_default();
+                    is.is_none_or(|is| *is != wanted.into_iter().collect())
+                }
             };
             if run {
                 self.run(step)?;
@@ -600,6 +614,7 @@ fn seen_node(raw: Value) -> SeenNode {
         exit_code: raw["State"]["ExitCode"].as_i64().unwrap_or_default(),
         image: text(&raw["Config"]["Image"]),
         networks: networks.map(|n| n.keys().cloned().collect()).unwrap_or_default(),
+        hosts: None,
         interfaces: None,
         raw,
     }
@@ -671,6 +686,13 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
         }
         for extra in n.networks.difference(&wanted).filter(|n| *n != "none") {
             say(what, format!("attached to {extra}, which the topology does not say"));
+        }
+        let wanted: BTreeSet<String> = host_lines(plan, what).into_iter().collect();
+        let other = n.hosts.iter().flat_map(|h| wanted.symmetric_difference(h));
+        let other: BTreeSet<&str> = other.filter_map(|l| l.split(' ').nth(1)).collect();
+        if !other.is_empty() {
+            let list = other.into_iter().collect::<Vec<_>>().join(", ");
+            say(what, format!("its /etc/hosts is out of date for {list}"));
         }
         let Some(interfaces) = &n.interfaces else { continue };
         for i in &node.interfaces {
@@ -768,7 +790,10 @@ mod tests {
                  {"family":"inet6","local":"2001:db8:1::1","prefixlen":64,"scope":"global"},
                  {"family":"inet6","local":"fe80::1","prefixlen":64,"scope":"link"}]},
                 {"ifname":"eth1","addr_info":[{"family":"inet","local":"10.0.2.9","prefixlen":24,"scope":"global"},
-                 {"family":"inet6","local":"2001:db8:2::1","prefixlen":64,"scope":"global"}]}]"#,
+                 {"family":"inet6","local":"2001:db8:2::1","prefixlen":64,"scope":"global"}]}]"#
+                .to_string()
+                + "\n"
+                + &host_lines(&demo(), "r1").join("\n"),
         )
         .unwrap();
     }
@@ -829,6 +854,34 @@ mod tests {
         let text = drift_text(&p, &l.observe().unwrap());
         assert!(text.contains("r1: exited (137)"), "{text}");
         assert!(text.contains("r1: the topology has changed since it was made"), "{text}");
+    }
+
+    #[test]
+    fn a_node_that_does_not_know_a_new_one_by_name_is_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let seen = lab(dir.path()).observe().unwrap();
+        assert!(!drift_text(&demo(), &seen).contains("/etc/hosts"));
+        let more = plan(&DEMO.replace("pc2", "server").parse().unwrap());
+        let text = drift_text(&more, &seen);
+        assert!(text.contains("r1: its /etc/hosts is out of date for pc2, server"), "{text}");
+    }
+
+    #[test]
+    fn up_tells_a_running_node_who_is_new_and_changes_nothing_else_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "pc1-r1", "10.0.1.0/24", true);
+        let more = plan(&DEMO.replace("pc2", "server").parse().unwrap());
+        lab(dir.path()).up(&more).unwrap();
+        let done = changes(dir.path());
+        let inside: Vec<_> =
+            done.iter().filter(|c| c.starts_with("exec demo-r1 ") && !c.contains("ip -j")).collect();
+        assert_eq!(inside.len(), 1, "{done:#?}");
+        assert!(
+            inside[0].contains("> /etc/hosts") && inside[0].contains("10.0.2.2 server # lab"),
+            "{inside:?}"
+        );
     }
 
     #[test]

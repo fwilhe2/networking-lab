@@ -40,7 +40,7 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - **Observers are called with no lock held**, because they read straight back.
 - **State is asked of the engine by label, never remembered.** That is how a lab started by an earlier
   run or by the rendered script is recognised.
-- **Never change or remove what the user did not ask about.** `up` leaves running nodes alone, drift is
+- **Never change or remove what the user did not ask about.** `up` leaves running nodes alone but for the lab's own lines in their `/etc/hosts`, drift is
   reported, and only labelled objects are ever removed.
 - **IPv4 and IPv6 are equal.** Loop over `Family::ALL`. A feature that works for one is half done.
 - **Images are Debian stable, never Alpine**, and are data: nothing else in the code names one.

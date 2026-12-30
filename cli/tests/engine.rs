@@ -80,7 +80,12 @@ fn the_sample_script_runs_a_whole_lab() {
     let Some(engine) = engine() else { return };
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("sample.sh");
-    std::fs::write(&script, example("sample.sh", &engine)).unwrap();
+    // A name and subnets of its own, or it would take over the sample someone is looking at.
+    let text = example("sample.sh", &engine);
+    let text = text.replace("--lab sample", "--lab test-sample").replace("stop sample-", "stop test-sample-");
+    assert_eq!(text.matches("test-sample").count(), 2);
+    let text = text.replace("50.", "51.").replace("2001:db8:5", "2001:db8:a5");
+    std::fs::write(&script, text).unwrap();
     let out = Command::new("bash")
         .arg(&script)
         .arg(dir.path())
@@ -99,6 +104,8 @@ fn ipv4_crosses_a_core_that_has_none() {
     let lab = Lab::new(&engine, "ipv6-core");
     lab.ok(&["up", lab.path()]);
     lab.ok(&["check", lab.path()]);
+    lab.ok(&["exec", lab.path(), "pc1", "ping", "-4", "-c1", "-W2", "srv"]);
+    lab.ok(&["exec", lab.path(), "pc1", "ping", "-6", "-c1", "-W2", "srv"]);
     let core = lab.ok(&["exec", lab.path(), "r1", "ip", "-4", "addr", "show", "dev", "eth1"]);
     assert!(!core.contains("inet "), "the core has an IPv4 address: {core}");
     assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
