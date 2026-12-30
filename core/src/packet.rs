@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use serde::Serialize;
 
 use crate::topology::Family;
-use crate::web;
+use crate::{control, web};
 
 /// The seven layers, from the bottom: name, and what each is for.
 pub const OSI: [(&str, &str); 7] = [
@@ -101,7 +101,10 @@ fn protocol(number: u8) -> String {
         6 => "TCP".into(),
         17 => "UDP".into(),
         58 => "ICMPv6".into(),
+        47 => "GRE".into(),
+        88 => "EIGRP".into(),
         89 => "OSPF".into(),
+        112 => "VRRP".into(),
         n => format!("protocol {n}"),
     }
 }
@@ -167,8 +170,20 @@ impl Packet {
             0x0800 => self.ipv4(rest),
             0x0806 => self.arp(rest),
             0x86dd => self.ipv6(rest),
+            0x88cc => {
+                // Meant for the next device, which passes it on to nobody.
+                self.identity.clear();
+                self.says(2, "LLDP", control::lldp(rest)?);
+                Some(())
+            }
             _ => None,
         }
+    }
+
+    /// Devices talk to each other, and nobody asked for it.
+    fn says(&mut self, osi: u8, protocol: &str, says: web::Says) {
+        self.add(osi, protocol, says.summary, says.fields);
+        self.is_only(&says.title);
     }
 
     /// What switches tell each other so that no frame runs in a circle.
@@ -336,6 +351,10 @@ impl Packet {
                 self.title = format!("OSPF {kind}");
                 Some(())
             }
+            112 => {
+                self.says(3, "VRRP", control::vrrp(b, self.family?)?);
+                Some(())
+            }
             n => {
                 self.title = protocol(n);
                 self.housekeeping = n == 2;
@@ -426,6 +445,10 @@ impl Packet {
                 self.is(format!("ICMPv6 {target} is here"));
                 Some(())
             }
+            134 if let Some(says) = control::router_advertisement(b) => {
+                self.says(3, "ICMPv6", says);
+                Some(())
+            }
             kind @ (130..=134 | 143) => {
                 let what = match kind {
                     133 => "is a router here?",
@@ -493,6 +516,25 @@ impl Packet {
         }
         if udp && (from == 53 || to == 53) {
             return self.dns(data);
+        }
+        let is = |ports: [u16; 2]| udp && ports.contains(&from) && ports.contains(&to);
+        let asks = if is([67, 68]) {
+            control::dhcp(data).map(|s| ("DHCP", s))
+        } else if is([546, 547]) {
+            control::dhcp6(data).map(|s| ("DHCPv6", s))
+        } else {
+            None
+        };
+        if let Some((name, says)) = asks {
+            self.add(7, name, says.summary, says.fields);
+            self.is(says.title);
+            return Some(());
+        }
+        if (is([520, 520]) || is([521, 521]))
+            && let Some(says) = control::rip(data, self.family?)
+        {
+            self.says(7, if from == 520 { "RIP" } else { "RIPng" }, says);
+            return Some(());
         }
         if !udp && let Some(says) = web::tls(data) {
             self.add(6, "TLS", says.summary, says.fields);

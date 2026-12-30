@@ -300,3 +300,38 @@ fn switches_keep_vlans_apart_and_survive_a_cut_cable() {
     let path = lab.ok(&["status", lab.path()]);
     assert!(path.contains("sw1: eth3 is in no VLAN, the plan says VLAN 10"), "{path}");
 }
+
+/// Hosts that are given their addresses, and commands of the user's own.
+#[test]
+fn hosts_ask_for_their_addresses_and_keep_them() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "dhcp");
+    lab.ok(&[
+        "set",
+        lab.path(),
+        "pc2",
+        "--run",
+        "ip address show eth0 scope global > /early; echo done > /mine",
+    ]);
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+    let status = lab.ok(&["status", lab.path()]);
+    assert!(status.contains("Matches the topology"), "{status}");
+    assert!(String::from_utf8_lossy(&lab.exec("pc2", &["cat", "/mine"]).stdout).contains("done"));
+    // The router is asked for a name that only it knows once the host's own list is gone.
+    let dns = "echo > /etc/hosts; ping -4 -c1 -W2 phone && ping -6 -c1 -W2 phone";
+    let out = lab.exec("pc1", &["sh", "-c", dns]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let again = "dhcpcd -k eth0; sleep 1; dhcpcd -q -w eth0";
+    let seen = lab.ok(&["packets", lab.path(), "pc1", "sh", "-c", again]);
+    for says in ["DHCP DISCOVER", "DHCP OFFER", "DHCP REQUEST", "DHCP ACK", "DHCPv6 SOLICIT", "DHCPv6 REPLY"]
+    {
+        assert!(seen.contains(says), "{says} is not in\n{seen}");
+    }
+
+    // A cable out and in again: it asks anew.
+    lab.ok(&["unplug", lab.path(), "sw1-phone", "phone"]);
+    lab.ok(&["plug", lab.path(), "sw1-phone", "phone"]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+}

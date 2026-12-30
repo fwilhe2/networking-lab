@@ -7,6 +7,7 @@ pub mod app;
 pub mod caddy;
 pub mod command;
 pub mod connection;
+pub mod control;
 pub mod dnsmasq;
 pub mod edit;
 pub mod frr;
