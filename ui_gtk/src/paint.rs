@@ -33,9 +33,11 @@ pub struct Palette {
     accent: Rgb,
     host: Rgb,
     router: Rgb,
+    server: Rgb,
     /// The kinds again, as lines on a pale tile.
     host_line: Rgb,
     router_line: Rgb,
+    server_line: Rgb,
     good: Rgb,
     bad: Rgb,
     v4: Rgb,
@@ -56,8 +58,10 @@ impl Palette {
                 accent: rgb(0x78aeed),
                 host: rgb(0x2190a4),
                 router: rgb(0x3584e4),
+                server: rgb(0x26835a),
                 host_line: rgb(0x7bdff4),
                 router_line: rgb(0x99c1f1),
+                server_line: rgb(0x8ff0a4),
                 good: rgb(0x78e9ab),
                 bad: rgb(0xff938c),
                 v4: rgb(0x62a0ea),
@@ -75,8 +79,10 @@ impl Palette {
                 accent: rgb(0x3584e4),
                 host: rgb(0x2190a4),
                 router: rgb(0x3584e4),
+                server: rgb(0x26835a),
                 host_line: rgb(0x2190a4),
                 router_line: rgb(0x3584e4),
+                server_line: rgb(0x26835a),
                 good: rgb(0x007c3d),
                 bad: rgb(0xc30000),
                 v4: rgb(0x1c71d8),
@@ -89,6 +95,7 @@ impl Palette {
         match kind {
             Kind::Host => self.host,
             Kind::Router => self.router,
+            Kind::Server => self.server,
         }
     }
 
@@ -523,6 +530,7 @@ impl Pen<'_> {
             _ if running => rgb(0xffffff),
             Kind::Host => c.host_line,
             Kind::Router => c.router_line,
+            Kind::Server => c.server_line,
         };
         self.stroke(line, alpha, 2.4);
 
@@ -586,6 +594,13 @@ impl Pen<'_> {
                 self.arrow((p.x + 4.0, p.y), (p.x + 16.0, p.y));
                 self.arrow((p.x, p.y - 16.0), (p.x, p.y - 4.0));
                 self.arrow((p.x, p.y + 16.0), (p.x, p.y + 4.0));
+            }
+            Kind::Server => {
+                for y in [-12.0, 0.0, 12.0] {
+                    self.tile(at(p.x, p.y + y), 14.0, 4.5, 2.5);
+                    self.line((p.x - 9.0, p.y + y), (p.x - 8.0, p.y + y));
+                    self.line((p.x + 1.0, p.y + y), (p.x + 9.0, p.y + y));
+                }
             }
         }
     }

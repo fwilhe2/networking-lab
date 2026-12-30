@@ -28,9 +28,9 @@ Five promises, each of which can be checked:
 │ Open  ↶ ↷              demo                   [▶ Start]  ☰  ▯        │ header bar
 │                 Not running · podman                                 │
 ├───────────────────────────────────────────────────┬──────────────────┤
-│          ┌─────────────────────────────┐          │ r1               │
-│          │  Host   Router  │  −  ⤢  +  │          │ Not running      │ floating tools
-│          └─────────────────────────────┘          │ ( Terminal )  ⋮  │
+│      ┌─────────────────────────────────────┐      │ r1               │
+│      │  Host   Router   Server  │  −  ⤢  +  │      │ Not running      │ floating tools
+│      └─────────────────────────────────────┘      │ ( Terminal )  ⋮  │
 │                                                   │                  │
 │    ┌──┐       10.0.1.0/24        ┌──┐             │ Name        r1   │
 │    │▭ │.2 ─────────────────── .1 │✛ │ ───         │ Kind    Router   │ inspector
@@ -59,9 +59,9 @@ Five promises, each of which can be checked:
 
 | To | Do |
 |---|---|
-| add a node | click Host or Router, or press H or R; it lands in free space |
+| add a node | click Host, Router or Server, or press H, R or S; it lands in free space |
 | connect | drag from the dot that appears on a node's edge to another node |
-| connect to something new | let go over empty space, and pick Host or Router there |
+| connect to something new | let go over empty space, and pick what it should be |
 | grow a cable into a switch | drop a node's cable on it |
 | arrange | drag; nodes snap into line with others and guides show it. Alt places freely |
 | rename, change, address | in the inspector, which applies on Enter |
@@ -81,8 +81,8 @@ closes. One that never worked stays and says why, and so does a log whose node s
 
 ## How it looks
 
-- **Nodes are tiles with a drawing on them,** a screen for a host and four arrows for a router, told
-  apart by shape first and colour second. A tile is pale until its node runs, then it is filled. Starting
+- **Nodes are tiles with a drawing on them,** a screen for a host, four arrows for a router and a rack for a server,
+  told apart by shape first and colour second. A tile is pale until its node runs, then it is filled. Starting
   a lab lights it up, node by node, in the order the engine really does it.
 - **Cables carry their subnets in the middle** and each end's host part where it plugs in: `.1` above the
   cable for IPv4, `::1` below it for IPv6. The parts that are the same are written once.

@@ -24,7 +24,7 @@ lab add "$file" laptop
 lab add "$file" printer
 lab add "$file" r1 --kind router
 lab add "$file" r2 --kind router
-lab add "$file" web
+lab add "$file" web --kind server
 lab connect "$file" laptop r1 --name office
 lab connect "$file" r1 r2 --subnet 10.50.0.0/30 --subnet 2001:db8:500::/64
 lab connect "$file" r2 web --name dc
@@ -58,10 +58,12 @@ export NETWORKING_LAB_ENGINE="$ENGINE"
 trap 'lab down "$file" --yes' EXIT
 
 lab build networking-lab-router:trixie
+lab build networking-lab-server:trixie
 lab up "$file"
 lab check "$file" --wait 40
 lab status "$file"
 lab exec "$file" pc ping -c1 web
+lab exec "$file" pc curl -sS --retry 3 --retry-connrefused http://web/
 lab exec "$file" r1 vtysh -c "show ipv6 ospf6 neighbor"
 lab path "$file" pc web
 

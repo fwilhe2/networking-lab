@@ -9,7 +9,7 @@ name = "old-and-new"
 old = { kind = "host", ip = "ipv4" }
 new = { kind = "host", ip = "ipv6" }
 r1  = { kind = "router" }
-web = { kind = "host" }
+web = { kind = "server" }
 
 [[links]]
 name    = "office"

@@ -162,7 +162,7 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
 
     let kind = adw::ComboRow::builder()
         .title("Kind")
-        .model(&gtk::StringList::new(&["Host", "Router"]))
+        .model(&gtk::StringList::new(&Kind::ALL.map(Kind::title)))
         .selected(Kind::ALL.iter().position(|k| *k == spec.kind).unwrap_or(0) as u32)
         .build();
     let (u, edits) = (ui.clone(), Kind::ALL.map(|k| set(NodeChange::Kind(k))));
@@ -236,7 +236,7 @@ fn routes(ui: &Rc<Ui>, spec: &Node, plan: &PlanNode, page: &gtk::Box) {
     let node = plan.name.clone();
     let set = move |change: NodeChange| vec![Edit::SetNode { node: node.clone(), change }];
     let routes = group(page, "Routes");
-    if spec.kind == Kind::Host {
+    if spec.kind != Kind::Router {
         routes.set_description(Some("Leave the gateway empty to have one found"));
     }
 
@@ -434,6 +434,7 @@ pub fn icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Host => "computer-symbolic",
         Kind::Router => "network-transmit-receive-symbolic",
+        Kind::Server => "network-server-symbolic",
     }
 }
 

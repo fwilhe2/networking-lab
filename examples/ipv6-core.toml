@@ -12,7 +12,7 @@ name = "ipv6-core"
 pc1 = { kind = "host" }
 r1  = { kind = "router", routes = ["10.40.2.0/24 via 2001:db8:40f::2", "2001:db8:402::/64 via 2001:db8:40f::2"] }
 r2  = { kind = "router", routes = ["10.40.1.0/24 via 2001:db8:40f::1", "2001:db8:401::/64 via 2001:db8:40f::1"] }
-srv = { kind = "host" }
+srv = { kind = "server" }
 
 [[links]]
 subnet  = ["10.40.1.0/24", "2001:db8:401::/64"]

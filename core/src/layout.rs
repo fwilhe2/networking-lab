@@ -220,11 +220,12 @@ pub fn pin(t: &Topology) -> Vec<Edit> {
     missing.map(|(node, to)| Edit::Move { node, to }).collect()
 }
 
-/// The next name nothing uses: `pc1`, `pc2`, … or `r1`, `r2`, …
+/// The next name nothing uses: `pc1`, `pc2`, … or `r1`, or `srv1`
 pub fn free_name(t: &Topology, kind: Kind) -> String {
     let stem = match kind {
         Kind::Host => "pc",
         Kind::Router => "r",
+        Kind::Server => "srv",
     };
     (1..).map(|i| format!("{stem}{i}")).find(|n| !t.nodes.contains_key(n)).expect("numbers do not end")
 }
@@ -340,6 +341,7 @@ mod tests {
         let t = demo();
         assert_eq!(free_name(&t, Kind::Host), "pc3");
         assert_eq!(free_name(&t, Kind::Router), "r2");
+        assert_eq!(free_name(&t, Kind::Server), "srv1");
         let taken: Vec<Position> = arrange(&t).values().copied().collect();
         let spot = free_spot(&taken, taken[0]);
         assert!(taken.iter().all(|p| distance(*p, spot) >= CLEARANCE));

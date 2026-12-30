@@ -58,15 +58,27 @@ pub enum Kind {
     #[default]
     Host,
     Router,
+    /// A host that runs something worth reaching.
+    Server,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Host, Kind::Router];
+    pub const ALL: [Kind; 3] = [Kind::Host, Kind::Router, Kind::Server];
 
     pub fn id(self) -> &'static str {
         match self {
             Kind::Host => "host",
             Kind::Router => "router",
+            Kind::Server => "server",
+        }
+    }
+
+    /// Its name on a button or in a list.
+    pub fn title(self) -> &'static str {
+        match self {
+            Kind::Host => "Host",
+            Kind::Router => "Router",
+            Kind::Server => "Server",
         }
     }
 }

@@ -52,6 +52,7 @@ enum Format {
 enum KindArg {
     Host,
     Router,
+    Server,
 }
 
 impl From<KindArg> for Kind {
@@ -59,6 +60,7 @@ impl From<KindArg> for Kind {
         match k {
             KindArg::Host => Kind::Host,
             KindArg::Router => Kind::Router,
+            KindArg::Server => Kind::Server,
         }
     }
 }
@@ -89,7 +91,7 @@ enum Command {
     Undo { file: PathBuf },
     /// Repeat the edit just undone
     Redo { file: PathBuf },
-    /// Add a host or a router
+    /// Add a host, a router or a server
     Add {
         file: PathBuf,
         node: String,

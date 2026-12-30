@@ -213,7 +213,7 @@ shares one base that is pulled once.
 debian:trixie-slim
   └── networking-lab-base     every networking tool; used as-is for plain hosts
         ├── networking-lab-client   desktop-style host: DHCP client, ssh, ldap-utils
-        ├── networking-lab-server   ssh, web, DNS, DHCP server roles
+        ├── networking-lab-server   Caddy, a web server
         ├── networking-lab-ldap     OpenLDAP (slapd) with a seeded example directory
         └── networking-lab-router   FRR, with vtysh as the Cisco-like CLI
 ```
@@ -239,10 +239,9 @@ data, not a special case. Starting FRR in a container without systemd (`frrinit.
 in the foreground) needs to be worked out *(verify)*. Debian's FRR or FRR's own Debian repository
 (newer releases) is **OQ-11**.
 
-**networking-lab-server** covers the usual services a lab needs to reach: `openssh-server`, a small web
-server (nginx), DNS (`dnsmasq` or `bind9`), and a DHCP server (Kea; `isc-dhcp-server` may no longer
-ship in trixie *(verify)*). One image with services switched on per node, or one image per
-service, is **OQ-12**.
+**networking-lab-server** runs Caddy, from Debian. Its page says who answered and who asked, which
+shows NAT and the IP version at a glance. The `Caddyfile` is generated, so it can be seen and replaced
+like a router's `frr.conf`. DNS and DHCP servers would be images of their own (**OQ-12**).
 
 **networking-lab-ldap** runs `slapd` with a seeded example directory (a few users and groups), set up
 through debconf preseeding, so `ldapsearch` from a client works straight away. `networking-lab-client`
@@ -379,14 +378,14 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 
 ### Phase 4 and later, each optional
 
-- More kinds of device than host and router. First a **server** that runs something worth reaching: a web
-  server (Caddy), a proxy or load balancer (Envoy), then DNS, DHCP and LDAP (§5.5). A kind would bring
-  its image, a default configuration that can be edited like a router's, a drawing of its own, and a
-  check that its service answers. Images stay Debian stable; Envoy is not in Debian, so where its
-  package comes from has to be decided first. This also answers **OQ-12**.
+- More kinds of device than host, router and server (Caddy): a proxy or load balancer (Envoy), then DNS,
+  DHCP and LDAP (§5.5). A kind brings its image, a default configuration that can be edited like a
+  router's, and a drawing of its own. Images stay Debian stable; Envoy is not in Debian, so where its
+  package comes from has to be decided first.
+- A check that a server's service answers, not only the server.
 - Larger, realistic networks in `examples/`: a small company (office, server network, DMZ, way out), two
   sites joined over a provider, a data centre with leaves and spines, a home with a provider's router.
-  Each says in a comment what it shows and what to break. Those with servers wait for the kinds above.
+  Each says in a comment what it shows and what to break. Some wait for the kinds above.
 - App-owned wiring as an opt-in (§5.2): /31, link up/down, `tc netem`, capture.
 - Plain-namespace backend (§5.3).
 - Kubernetes backend, client-side (§6).
@@ -407,7 +406,8 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - **OQ-9, repository:** this one.
 - **OQ-10, tools in the base image:** the full list.
 - **OQ-11, FRR:** Debian's package.
-- **OQ-12, OQ-13:** open. Debian is pinned to the codename `trixie`.
+- **OQ-12, services:** one image for each, as each has a configuration of its own.
+- **OQ-13:** open. Debian is pinned to the codename `trixie`.
 - **OQ-14, where images are published:** `ghcr.io/fwilhe2`, by CI, once real labs have run on each
   architecture. `up` pulls what is missing and never replaces an image that is there. `build` makes the same
   images from the Containerfiles inside the program.

@@ -10,8 +10,8 @@ use indexmap::IndexMap;
 use ipnet::IpNet;
 use serde::Serialize;
 
-use crate::frr;
 use crate::topology::{Family, Kind, Link, LinkKind, Routing, Topology, is_name};
+use crate::{caddy, frr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -160,6 +160,7 @@ pub fn default_image(kind: Kind) -> &'static str {
     match kind {
         Kind::Host => "ghcr.io/fwilhe2/networking-lab-base:trixie",
         Kind::Router => "ghcr.io/fwilhe2/networking-lab-router:trixie",
+        Kind::Server => "ghcr.io/fwilhe2/networking-lab-server:trixie",
     }
 }
 
@@ -400,13 +401,13 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
             || links.iter().find(|l| l.external && on(l, name).iter().any(|a| Family::of_net(*a) == family));
         let via = if let Some(g) = written {
             Via::Address(g)
-        } else if let Some(r) = (node.kind == Kind::Host).then(router).flatten() {
+        } else if let Some(r) = (node.kind != Kind::Router).then(router).flatten() {
             Via::Address(r)
         } else if let Some(l) = outside() {
             Via::Outside(l.name.clone())
         } else {
             let has_address = interfaces.iter().any(|i| i.address(family).is_some());
-            if node.kind == Kind::Host && has_address {
+            if node.kind != Kind::Router && has_address {
                 diagnostics.push(Diagnostic::warning(format!(
                     "{name} has no router on its links for {family}, so it reaches only its own subnets"
                 )));
@@ -430,14 +431,18 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
         Kind::Router => {
             links.iter().zip(&interfaces).filter(|(l, _)| l.external).map(|(_, i)| i.name.clone()).collect()
         }
-        Kind::Host => Vec::new(),
+        Kind::Host | Kind::Server => Vec::new(),
     };
+    let image = node.image.clone().or_else(|| t.images.get(&node.kind).cloned());
     let mut files = match node.routing {
         Routing::Ospf => ospf_files(t, name, &links, &interfaces, &routes),
         Routing::Static => IndexMap::new(),
     };
+    // Someone else's image may run another program, and have no place for this file.
+    if node.kind == Kind::Server && image.is_none() {
+        files.insert(caddy::CONFIG.into(), caddy::file(name));
+    }
     files.extend(node.files.clone());
-    let image = node.image.clone().or_else(|| t.images.get(&node.kind).cloned());
     PlanNode {
         name: name.to_string(),
         kind: node.kind,
@@ -663,5 +668,31 @@ mod tests {
         );
         let images: Vec<_> = p.nodes.iter().map(|n| n.image.as_str()).collect();
         assert_eq!(images, ["ghcr.io/fwilhe2/networking-lab-base:trixie", "lab:1", "node:1"]);
+    }
+
+    #[test]
+    fn a_server_is_a_host_with_a_web_page_that_can_be_replaced() {
+        let text = r#"
+            name = "t"
+            [nodes]
+            r1 = { kind = "router" }
+            web = { kind = "server" }
+            own = { kind = "server", files = { "/etc/caddy/Caddyfile" = "mine" } }
+            other = { kind = "server", image = "nginx" }
+            [[links]]
+            subnet = ["10.0.0.0/24", "2001:db8::/64"]
+            members = ["r1", "web", "own", "other"]
+        "#;
+        let p = ok(text);
+        let web = p.node("web").unwrap();
+        assert_eq!(web.image, default_image(Kind::Server));
+        assert_eq!(web.routes.len(), 2, "one default route per IP version: {:?}", web.routes);
+        assert!(web.masquerade.is_empty());
+        let config = &web.files[caddy::CONFIG];
+        assert!(config.contains(":80 {") && config.contains("This is web."), "{config}");
+        assert_eq!(p.node("own").unwrap().files[caddy::CONFIG], "mine");
+        assert!(p.node("other").unwrap().files.is_empty(), "another image is not configured by Caddy's file");
+        let mine = ok(&format!("{text}\n[images]\nserver = 'mine'"));
+        assert!(mine.node("web").unwrap().files.is_empty());
     }
 }

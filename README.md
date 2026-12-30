@@ -1,6 +1,6 @@
 # Networking Lab
 
-Draw a network of hosts and routers, run it in containers, and look inside. IPv4 and IPv6 are equal
+Draw a network of hosts, routers and servers, run it in containers, and look inside. IPv4 and IPv6 are equal
 citizens.
 
 ```toml
@@ -58,8 +58,8 @@ That puts `networking-lab` in `~/.cargo/bin`. To try it without installing, writ
 `cargo run -- COMMAND` instead of `networking-lab COMMAND`. `cargo uninstall networking-lab-cli` removes it.
 
 The first `up` downloads the images the nodes run. They are Debian stable with networking tools, and
-[FRR](https://frrouting.org) on routers, for amd64 and arm64. They are rebuilt every week for Debian's
-security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or `-base`) gets the newest.
+[FRR](https://frrouting.org) on routers and [Caddy](https://caddyserver.com) on servers, for amd64 and arm64. They are rebuilt every week for Debian's
+security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or `-base`, `-server`) gets the newest.
 `networking-lab build` builds them on your machine instead, which takes a few minutes, and labs then use those.
 
 ### The GNOME application
@@ -138,6 +138,8 @@ hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
   hand, and `status` recognises a lab started that way.
 - **`up` never changes a node that is running.** If you changed the topology, it says what differs, and
   `up FILE --recreate NODE` makes that node again.
+- **Nodes know each other by name:** `ping pc2` works from everywhere in the lab. The names are in
+  `/etc/hosts`, on lines that end in `# lab`, and `up` keeps those up to date.
 - **Labs are closed off** from the internet and your own network, except through a link with
   `external = true`.
 - **`--format json`** makes the output readable for programs.
@@ -146,13 +148,13 @@ hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 
 | In `[nodes]` | |
 |---|---|
-| `kind` | `"host"` or `"router"` |
+| `kind` | `"host"`, `"router"`, or `"server"`: a host that answers on port 80 |
 | `ip` | `"ipv4"` or `"ipv6"`, for a node that speaks only one |
 | `routing` | `"ospf"`, for routers that find their own routes |
 | `routes` | `["10.0.3.0/24 via 10.0.2.2"]`; the next hop of an IPv4 route may be IPv6 |
 | `gateway` | an address, or one per version; otherwise the first router on the node's links |
-| `image` | any image with `ip` and a shell, and FRR if it runs OSPF |
-| `files` | `{ "/etc/frr/frr.conf" = "…" }`; replaces a generated file |
+| `image` | any image with `ip` and a shell, and FRR if it runs OSPF. A server with an image of your own gets no Caddyfile |
+| `files` | `{ "/etc/frr/frr.conf" = "…" }`; replaces a generated file, such as a server's `/etc/caddy/Caddyfile` |
 
 | In `[[links]]` | |
 |---|---|

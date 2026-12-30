@@ -11,7 +11,7 @@ pc1 = { kind = "host" }
 r1  = { kind = "router", routing = "ospf" }
 r2  = { kind = "router", routing = "ospf" }
 r3  = { kind = "router", routing = "ospf" }
-srv = { kind = "host" }
+srv = { kind = "server" }
 
 [[links]]
 subnet  = ["10.80.1.0/24", "2001:db8:801::/64"]

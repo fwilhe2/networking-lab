@@ -10,7 +10,7 @@ pc2 = { kind = "host" }
 r1  = { kind = "router", routing = "ospf" }
 r2  = { kind = "router", routing = "ospf" }
 r3  = { kind = "router", routing = "ospf" }
-srv = { kind = "host" }
+srv = { kind = "server" }
 
 [[links]]
 name    = "office"

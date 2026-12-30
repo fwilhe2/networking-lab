@@ -158,9 +158,10 @@ pub struct Lab {
 }
 
 /// The project's own images and how to build them, in the order they build on each other.
-const IMAGES: [(Kind, &str); 2] = [
+const IMAGES: [(Kind, &str); 3] = [
     (Kind::Host, include_str!("../images/base/Containerfile")),
     (Kind::Router, include_str!("../images/router/Containerfile")),
+    (Kind::Server, include_str!("../images/server/Containerfile")),
 ];
 
 fn strings(args: &[&str]) -> Vec<String> {

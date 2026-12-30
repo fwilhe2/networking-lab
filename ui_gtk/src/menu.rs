@@ -31,7 +31,7 @@ pub fn place(command: Command) -> Place {
         Command::Unplug | Command::Plug => Link,
         Command::Rename | Command::Remove => Node,
         Command::Undo | Command::Redo | Command::Up | Command::Down | Command::Log => Button,
-        Command::Add => Direct("the Host and Router buttons, or H and R"),
+        Command::Add => Direct("the Host, Router and Server buttons, or H, R and S"),
         Command::Move => Direct("drag a node, or press an arrow key"),
         Command::Connect => Direct("drag from the dot on a node to another node"),
         Command::Attach => Direct("drag from the dot on a node to a link"),
@@ -200,6 +200,7 @@ pub fn canvas_key(key: Key, mods: ModifierType) -> Option<CanvasKey> {
     Some(match key {
         Key::h | Key::H => CanvasKey::Add(Kind::Host),
         Key::r | Key::R => CanvasKey::Add(Kind::Router),
+        Key::s | Key::S => CanvasKey::Add(Kind::Server),
         Key::p | Key::P => CanvasKey::Path,
         Key::Left | Key::KP_Left => CanvasKey::Nudge(-step, 0.0),
         Key::Right | Key::KP_Right => CanvasKey::Nudge(step, 0.0),
@@ -255,6 +256,8 @@ mod tests {
     #[test]
     fn letters_draw_only_without_control() {
         assert_eq!(canvas_key(Key::r, ModifierType::empty()), Some(CanvasKey::Add(Kind::Router)));
+        assert_eq!(canvas_key(Key::s, ModifierType::empty()), Some(CanvasKey::Add(Kind::Server)));
+        assert_eq!(canvas_key(Key::s, ModifierType::CONTROL_MASK), None);
         assert_eq!(canvas_key(Key::r, ModifierType::CONTROL_MASK), None);
         assert_eq!(canvas_key(Key::Up, ModifierType::SHIFT_MASK), Some(CanvasKey::Nudge(0.0, -5.0)));
     }

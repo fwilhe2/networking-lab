@@ -3,6 +3,7 @@
 //! Topology, addressing and planning. Pure: nothing here does I/O or knows an engine.
 
 pub mod app;
+pub mod caddy;
 pub mod command;
 pub mod edit;
 pub mod frr;

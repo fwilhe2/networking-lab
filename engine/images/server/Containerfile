@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# networking-lab-server: the base plus Caddy, a web server, from Debian.
+ARG BASE=ghcr.io/fwilhe2/networking-lab-base:trixie
+FROM ${BASE}
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends caddy \
+ && rm -rf /var/lib/apt/lists/*
+
+LABEL io.github.fwilhe2.networking-lab.image="server"
+LABEL org.opencontainers.image.source="https://github.com/fwilhe2/networking-lab"
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile"]

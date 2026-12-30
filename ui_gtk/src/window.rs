@@ -544,11 +544,9 @@ impl Ui {
             .pointing_to(&gdk::Rectangle::new(x as i32, y as i32, 1, 1))
             .build();
         popover.set_parent(&self.overlay);
-        for (label, icon, kind) in [
-            ("Host", inspector::icon(Kind::Host), Some(Kind::Host)),
-            ("Router", inspector::icon(Kind::Router), Some(Kind::Router)),
-            ("Outside", "weather-few-clouds-symbolic", None),
-        ] {
+        let nodes = Kind::ALL.map(|k| (k.title(), inspector::icon(k), Some(k)));
+        for (label, icon, kind) in nodes.into_iter().chain([("Outside", "weather-few-clouds-symbolic", None)])
+        {
             let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
             content.append(&gtk::Image::from_icon_name(icon));
             content.append(&gtk::Label::new(Some(label)));
@@ -1381,9 +1379,9 @@ fn wire_actions(ui: &Rc<Ui>, application: &adw::Application) {
 }
 
 fn wire_tools(ui: &Rc<Ui>, tools: &gtk::Box) {
-    for (kind, label, tip) in
-        [(Kind::Host, "Host", "Add a Host (H)"), (Kind::Router, "Router", "Add a Router (R)")]
-    {
+    for kind in Kind::ALL {
+        let label = kind.title();
+        let tip = format!("Add a {label} ({})", &label[..1]);
         let content = adw::ButtonContent::builder().icon_name(inspector::icon(kind)).label(label).build();
         let b = gtk::Button::builder().child(&content).tooltip_text(tip).build();
         let ui = ui.clone();

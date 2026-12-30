@@ -106,6 +106,14 @@ fn ipv4_crosses_a_core_that_has_none() {
     lab.ok(&["check", lab.path()]);
     lab.ok(&["exec", lab.path(), "pc1", "ping", "-4", "-c1", "-W2", "srv"]);
     lab.ok(&["exec", lab.path(), "pc1", "ping", "-6", "-c1", "-W2", "srv"]);
+    for (family, separator) in [("-4", '.'), ("-6", ':')] {
+        let curl = ["curl", family, "-sSm5", "--retry", "3", "--retry-connrefused", "http://srv/x"];
+        let page = lab.ok(&[&["exec", lab.path(), "pc1"], &curl[..]].concat());
+        let asked = page
+            .strip_prefix("This is srv. You are ")
+            .and_then(|p| p.strip_suffix(", and asked for srv/x.\n"));
+        assert!(asked.is_some_and(|a| a.contains(separator)), "{page}");
+    }
     let core = lab.ok(&["exec", lab.path(), "r1", "ip", "-4", "addr", "show", "dev", "eth1"]);
     assert!(!core.contains("inet "), "the core has an IPv4 address: {core}");
     assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));

@@ -63,11 +63,11 @@ IPv6 completely**, while blocking ICMP on IPv4 merely annoys people.
 ### Which one gets used?
 
 When a name has addresses of both kinds, the client's resolver sorts them, and the program tries
-them in order. With `web` in `/etc/hosts` under both:
+them in order. Every node of a lab has the others in its `/etc/hosts`, under both:
 
 ```
-$ getent ahosts web
-2001:db8:2::2   STREAM web
+$ getent ahosts pc2
+2001:db8:2::2   STREAM pc2
 10.0.2.2        STREAM
 ```
 
