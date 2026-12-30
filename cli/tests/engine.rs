@@ -218,8 +218,12 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     }
     let text = lab.ok(&["packets", lab.path(), "pc1", "bash", "-c", "sleep 2; ping -c1 srv"]);
     assert!(text.trim_start().starts_with("0.000 ms"), "hidden greetings do not start the clock: {text}");
-    let left = lab.exec("r1", &["pgrep", "tcpdump"]);
-    assert!(left.stdout.is_empty(), "tcpdump outlives the command that wanted it");
+    // It ends on its own when nobody reads it any more, which a busy machine takes a moment for.
+    let start = std::time::Instant::now();
+    while !lab.exec("r1", &["pgrep", "tcpdump"]).stdout.is_empty() {
+        let all = || lab.ok(&["exec", lab.path(), "r1", "ps", "-eo", "stat,pid,ppid,args"]);
+        assert!(start.elapsed().as_secs() < 10, "tcpdump outlives the command that wanted it:\n{}", all());
+    }
 
     lab.ok(&["unplug", lab.path(), "r1-r3"]);
     settles("pc1", "srv", "r1 r2 r3 srv");

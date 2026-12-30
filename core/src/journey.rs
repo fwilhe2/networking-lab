@@ -133,20 +133,48 @@ impl Traffic {
     /// link that leads nowhere it is housekeeping.
     pub fn journeys(&self, outside: impl Fn(&str) -> bool) -> Vec<Journey> {
         let mut frames: Vec<&Frame> = self.frames.iter().collect();
-        // At the same moment, a frame leaves before it arrives.
+        frames.retain(|f| f.leaves() || f.is_for_me());
         frames.sort_by_key(|f| (f.at, !f.leaves()));
         let mut out: Vec<Journey> = Vec::new();
-        for f in frames {
-            if f.leaves() {
-                let to = <[u8; 6]>::try_from(&f.bytes[..6]).expect("it has a sender, which comes after");
-                let stranger = to[0] & 1 == 0 && !self.ours.contains(&to);
-                leave(&mut out, f, stranger, outside(&f.link));
-            } else if f.is_for_me() {
-                arrive(&mut out, f, outside(&f.link));
+        for moment in frames.chunk_by(|a, b| a.at == b.at) {
+            let mut left = moment.to_vec();
+            while !left.is_empty() {
+                // The clock does not tell the order within a moment, but the packets do.
+                let next = match left[..] {
+                    [_] => None,
+                    _ => left.iter().position(|f| self.follow(&mut out, f, &outside, false)),
+                };
+                let next = next.unwrap_or_else(|| {
+                    let first = first(&left);
+                    self.follow(&mut out, left[first], &outside, true);
+                    first
+                });
+                left.remove(next);
             }
         }
         out
     }
+
+    /// Adds a frame to the journey it belongs to. Whether it did: only `anew` may start one.
+    fn follow(&self, out: &mut Vec<Journey>, f: &Frame, outside: &impl Fn(&str) -> bool, anew: bool) -> bool {
+        if !f.leaves() {
+            return arrive(out, f, outside(&f.link), anew);
+        }
+        let to = <[u8; 6]>::try_from(&f.bytes[..6]).expect("it has a sender, which comes after");
+        let stranger = to[0] & 1 == 0 && !self.ours.contains(&to);
+        leave(out, f, stranger, outside(&f.link), anew)
+    }
+}
+
+/// Of frames of one moment that follow nothing seen before, one that nothing among them precedes.
+fn first(frames: &[&Frame]) -> usize {
+    let identity = |f: &Frame| Packet::read(&f.bytes).identity;
+    let passed_on = |f: &Frame| {
+        let own = identity(f);
+        let mut came = frames.iter().filter(|o| !o.leaves() && o.node == f.node);
+        !own.is_empty() && came.any(|o| identity(o) == own)
+    };
+    frames.iter().position(|f| f.leaves() && !passed_on(f)).unwrap_or(0)
 }
 
 fn hop(f: &Frame, from: Option<String>, to: Vec<String>) -> Hop {
@@ -160,7 +188,7 @@ fn start(out: &mut Vec<Journey>, hop: Hop) {
 }
 
 /// `stranger` when it is for none of us. On a link that leads out, a group is not only us.
-fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool) {
+fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool, anew: bool) -> bool {
     let away = stranger || outside && f.bytes[0] & 1 == 1;
     let to = if away { vec!["outside".to_string()] } else { Vec::new() };
     let mut next = hop(f, Some(f.node.clone()), to);
@@ -176,12 +204,17 @@ fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool) {
         Some(j) => {
             compare(&j.hops.last().expect("a journey has a hop").packet, &mut next.packet);
             j.hops.push(next);
+            true
         }
-        None => start(out, next),
+        None if anew => {
+            start(out, next);
+            true
+        }
+        None => false,
     }
 }
 
-fn arrive(out: &mut Vec<Journey>, f: &Frame, outside: bool) {
+fn arrive(out: &mut Vec<Journey>, f: &Frame, outside: bool, anew: bool) -> bool {
     let hops = out.iter_mut().rev().flat_map(|j| j.hops.iter_mut().rev());
     let sent = hops.take_while(|h| f.at.saturating_sub(h.at) < SAME).find(|h| {
         h.link == f.link && h.bytes == f.bytes && !h.to.contains(&f.node) && h.from.as_ref() != Some(&f.node)
@@ -191,12 +224,15 @@ fn arrive(out: &mut Vec<Journey>, f: &Frame, outside: bool) {
             // Another node of the lab on a link that leads out.
             h.to.retain(|t| t != "outside");
             h.to.push(f.node.clone());
+            true
         }
-        None => {
+        None if anew => {
             let mut first = hop(f, None, vec![f.node.clone()]);
             first.packet.housekeeping |= !outside;
             start(out, first);
+            true
         }
+        None => false,
     }
 }
 
@@ -255,6 +291,21 @@ mod tests {
         assert_eq!(ways, ["pc1 → r1 → srv"; 2]);
         assert_eq!(found[0].stops(), [Some("pc1"), Some("r1"), Some("srv")]);
         assert_eq!(found[0].title, "ICMP echo request");
+    }
+
+    /// A fast machine passes a packet on within the microsecond that clocks count.
+    #[test]
+    fn a_packet_that_crosses_within_a_microsecond_is_one_journey() {
+        for (tick, start) in [4, 7, 10].into_iter().flat_map(|tick| (0..tick).map(move |s| (tick, s))) {
+            let mut frames = [crossing(start, 1), crossing(start, 2)].concat();
+            frames.iter_mut().for_each(|f| f.at /= tick);
+            for _ in 0..frames.len() {
+                frames.rotate_left(1);
+                let found = journeys(frames.clone());
+                let ways: Vec<_> = found.iter().map(|j| j.way()).collect();
+                assert_eq!(ways, ["pc1 → r1 → srv"; 2], "tick {tick}, start {start}");
+            }
+        }
     }
 
     #[test]
