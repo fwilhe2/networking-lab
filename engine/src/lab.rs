@@ -412,7 +412,7 @@ impl Lab {
         };
         thread::scope(|s| {
             let threads: Vec<_> = (0..AT_ONCE.min(nodes.len())).map(|_| s.spawn(work)).collect();
-            threads.into_iter().map(|t| t.join().expect("running a command does not panic")).collect()
+            threads.into_iter().try_for_each(|t| t.join().expect("running a command does not panic"))
         })
     }
     fn run(&self, step: &Step) -> Result {
