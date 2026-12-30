@@ -65,6 +65,7 @@ Five promises, each of which can be checked:
 | grow a cable into a switch | drop a node's cable on it |
 | arrange | drag; nodes snap into line with others and guides show it. Alt places freely |
 | rename, change, address | in the inspector, which applies on Enter |
+| place a file in a node | the plus beside Files. A generated one becomes yours when you change it |
 | look inside | double-click a running node for a terminal, or use its menu |
 | leave a terminal | `exit`, or Ctrl+Shift+L for the keyboard alone |
 
@@ -104,6 +105,7 @@ The shell adds no rule. What building it showed to be missing went below it:
 | `scene.rs` | the camera, what is under the pointer, snapping. No widget |
 | `paint.rs` | the drawing, with Pango on cairo. No display needed |
 | `inspector.rs` | the panel for a node, a link or the lab |
+| `file_editor.rs` | the dialog for one file placed in a node |
 | `drawer.rs` | the commands, terminals and logs below the drawing |
 | `lab.rs` | engine calls on worker threads, events and commands back on the main one |
 | `window.rs` | the window, its gestures and dialogs, the observer bridge |
@@ -118,11 +120,48 @@ The shell adds no rule. What building it showed to be missing went below it:
 3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
 4. **Look inside.** Terminals in the window (VTE), and logs that follow.
 5. **Settle in.** A Flatpak, and releases. CI builds packages for Debian, Ubuntu and Fedora from every push.
+6. **Show the state of the network.** Suggestions are below; nothing of it is built.
+
+## Showing the state of the network
+
+The window says which containers run, and after Check who answers whom. It does not say *why* something
+does not answer, or what changed. These are suggestions, sketched here:
+
+![Four sketches: routing, path, traffic and a timeline](network-state.svg)
+
+The drawing shows **one view at a time**, chosen at the top. All at once would hide the network behind its
+own numbers. Addresses is what there is today.
+
+| View | Answers | Asked of the nodes |
+|---|---|---|
+| 1. Routing | Do the routers know each other? Is a cable up? | `ip -j link`, `show ip ospf neighbor json`, `show ipv6 ospf neighbor json` |
+| 2. Path | Which way do packets go, and where do they stop? | `traceroute` for the way, `ip -j route get` for the reason |
+| 3. Traffic | Where is something going on? | `ip -j -s link`, twice, and the difference |
+| 4. What happened | What changed, in which order? | the differences between two answers of the above |
+
+Beside them, the inspector would list the routes a node really has, and where each comes from: written,
+found, or learned by OSPF (`show ip route json`). Today it lists only the planned ones.
+
+All of these answered in a real lab with OSPF on podman, in 0.1 to 0.2 seconds each.
+
+**Rules for all of them**
+
+- Promise 4 holds: only what was measured is drawn, and what is older than a few seconds fades.
+- IPv4 and IPv6 are told apart everywhere, because the interesting cases are those where they differ.
+- Colour is never the only sign. A broken cable is also dashed, and every problem has words.
+- Nodes are only asked while a view that needs it is open.
+- The asking belongs in `engine`, so that `networking-lab path LAB pc1 srv` can print the same.
+
+**Order.** Path first: it explains the most, and is asked for once, so nothing has to keep polling. Then
+Routing, then What happened, which needs the answers of Routing. Traffic last.
+
+**What makes it worth looking at** is being able to break something: unplug a cable of a running lab, and
+watch the network find another way. Without that, every view shows a network at rest.
 
 ## Gaps
 
-- Gateways, static routes and files cannot be edited in the window, and a lab cannot be renamed. Edit the
-  file; the window reads it again when it changes.
+- A lab can only be renamed while it is stopped, because its containers carry the name.
+- The images for a whole kind of node (`[images]`) are only changed in the file.
 - One thing is selected at a time.
 - The drawing uses libadwaita's blue, not the accent colour of the system.
 - The window is at least 560 pixels wide.

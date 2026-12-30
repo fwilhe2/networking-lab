@@ -1,0 +1,150 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1276 796" width="1276" height="796"><rect width="100%" height="100%" fill="#fff"/><g transform="translate(12 12)"><rect width="620" height="380" rx="14" fill="#fafafa" stroke="#deddda"/>
+<text x="18" y="28" font-size="15" fill="#241f31" text-anchor="start" font-weight="bold" font-family="sans-serif">1  Routing</text>
+<text x="18" y="364" font-size="12" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="sans-serif">A dot where a router has a neighbour, the upper one for IPv4 and the lower one for IPv6.</text>
+<rect x="160.0" y="42" width="300" height="28" rx="14" fill="#e3e2e1"/>
+<text x="198.0" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Addresses</text>
+<rect x="236.5" y="44" width="72" height="24" rx="12" fill="#fff"/>
+<text x="272.5" y="60" font-size="11.5" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">Routing</text>
+<text x="347.0" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Path</text>
+<text x="421.5" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Traffic</text>
+<line x1="60.0" y1="215.0" x2="190.0" y2="215.0" stroke="#9a9996" stroke-width="2" stroke-linecap="round" />
+<line x1="190.0" y1="215.0" x2="310.0" y2="105.0" stroke="#9a9996" stroke-width="2" stroke-linecap="round" />
+<line x1="310.0" y1="105.0" x2="430.0" y2="215.0" stroke="#9a9996" stroke-width="2" stroke-linecap="round" />
+<line x1="190.0" y1="215.0" x2="430.0" y2="215.0" stroke="#c01c28" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 7" />
+<line x1="430.0" y1="215.0" x2="560.0" y2="215.0" stroke="#9a9996" stroke-width="2" stroke-linecap="round" />
+<circle cx="222.4" cy="179.3" r="6" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<circle cx="222.4" cy="192.3" r="6" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<circle cx="277.6" cy="128.7" r="6" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<circle cx="277.6" cy="141.7" r="6" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<circle cx="342.4" cy="128.7" r="6" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<circle cx="342.4" cy="141.7" r="6" fill="#c88800" stroke="#fff" stroke-width="2"/>
+<circle cx="397.6" cy="179.3" r="6" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<circle cx="397.6" cy="192.3" r="6" fill="#c88800" stroke="#fff" stroke-width="2"/>
+<rect x="39" y="194" width="42" height="42" rx="10" fill="#2190a4"/>
+<rect x="50" y="206" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M55 225h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<text x="60" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">pc1</text>
+<rect x="169" y="194" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M179 215h22M190 204v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="190" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r1</text>
+<rect x="289" y="84" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M299 105h22M310 94v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="310" y="146" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r2</text>
+<rect x="409" y="194" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M419 215h22M430 204v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="430" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r3</text>
+<rect x="539" y="194" width="42" height="42" rx="10" fill="#2190a4"/>
+<rect x="550" y="206" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M555 225h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<text x="560" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">srv</text>
+<rect x="253.0" y="203" width="114.0" height="21" rx="10" fill="#fff" stroke="#c01c28"/>
+<text x="310" y="218" font-size="11" fill="#c01c28" text-anchor="middle" font-weight="normal" font-family="sans-serif">cable unplugged</text>
+<rect x="367.0" y="130" width="114.0" height="21" rx="10" fill="#fff" stroke="#c88800"/>
+<text x="424" y="145" font-size="11" fill="#c88800" text-anchor="middle" font-weight="normal" font-family="sans-serif">IPv6 is loading</text>
+</g>
+<g transform="translate(644 12)"><rect width="620" height="380" rx="14" fill="#fafafa" stroke="#deddda"/>
+<text x="18" y="28" font-size="15" fill="#241f31" text-anchor="start" font-weight="bold" font-family="sans-serif">2  Path from pc1 to srv</text>
+<text x="18" y="364" font-size="12" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="sans-serif">The way packets really take, one line for each IP version, and the reason where one ends.</text>
+<rect x="160.0" y="42" width="300" height="28" rx="14" fill="#e3e2e1"/>
+<text x="198.0" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Addresses</text>
+<text x="272.5" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Routing</text>
+<rect x="311.0" y="44" width="72" height="24" rx="12" fill="#fff"/>
+<text x="347.0" y="60" font-size="11.5" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">Path</text>
+<text x="421.5" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Traffic</text>
+<line x1="60.0" y1="215.0" x2="190.0" y2="215.0" stroke="#d5d4d2" stroke-width="2" stroke-linecap="round" />
+<line x1="190.0" y1="215.0" x2="310.0" y2="105.0" stroke="#d5d4d2" stroke-width="2" stroke-linecap="round" />
+<line x1="310.0" y1="105.0" x2="430.0" y2="215.0" stroke="#d5d4d2" stroke-width="2" stroke-linecap="round" />
+<line x1="190.0" y1="215.0" x2="430.0" y2="215.0" stroke="#d5d4d2" stroke-width="2" stroke-linecap="round" />
+<line x1="430.0" y1="215.0" x2="560.0" y2="215.0" stroke="#d5d4d2" stroke-width="2" stroke-linecap="round" />
+<line x1="60.0" y1="211.0" x2="190.0" y2="211.0" stroke="#1c71d8" stroke-width="4" stroke-linecap="round" />
+<line x1="187.3" y1="212.1" x2="307.3" y2="102.1" stroke="#1c71d8" stroke-width="4" stroke-linecap="round" />
+<line x1="312.7" y1="102.1" x2="432.7" y2="212.1" stroke="#1c71d8" stroke-width="4" stroke-linecap="round" />
+<line x1="430.0" y1="211.0" x2="560.0" y2="211.0" stroke="#1c71d8" stroke-width="4" stroke-linecap="round" />
+<line x1="60.0" y1="219.0" x2="190.0" y2="219.0" stroke="#2190a4" stroke-width="4" stroke-linecap="round" />
+<line x1="192.7" y1="217.9" x2="312.7" y2="107.9" stroke="#2190a4" stroke-width="4" stroke-linecap="round" />
+<rect x="34" y="189" width="52" height="52" rx="14" fill="none" stroke="#1c71d8" stroke-width="3"/>
+<rect x="39" y="194" width="42" height="42" rx="10" fill="#2190a4"/>
+<rect x="50" y="206" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M55 225h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<text x="60" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">pc1</text>
+<rect x="169" y="194" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M179 215h22M190 204v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="190" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r1</text>
+<rect x="289" y="84" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M299 105h22M310 94v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="310" y="146" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r2</text>
+<rect x="409" y="194" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M419 215h22M430 204v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="430" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r3</text>
+<rect x="534" y="189" width="52" height="52" rx="14" fill="none" stroke="#1c71d8" stroke-width="3"/>
+<rect x="539" y="194" width="42" height="42" rx="10" fill="#2190a4"/>
+<rect x="550" y="206" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M555 225h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<text x="560" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">srv</text>
+<circle cx="310" cy="105" r="11" transform="translate(26 18)" fill="#c01c28" stroke="#fff" stroke-width="2"/><path d="M332 119l8 8m0-8l-8 8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+<rect x="352.2" y="108" width="235.6" height="21" rx="10" fill="#fff" stroke="#c01c28"/>
+<text x="470" y="123" font-size="11" fill="#c01c28" text-anchor="middle" font-weight="normal" font-family="sans-serif">r2 has no route to 2001:db8:3::/64</text>
+<text x="60" y="290" font-size="12.5" fill="#1c71d8" text-anchor="start" font-weight="bold" font-family="sans-serif">IPv4  4 hops, 0.3 ms</text>
+<text x="60" y="310" font-size="12.5" fill="#2190a4" text-anchor="start" font-weight="bold" font-family="sans-serif">IPv6  ends at r2</text>
+</g>
+<g transform="translate(12 404)"><rect width="620" height="380" rx="14" fill="#fafafa" stroke="#deddda"/>
+<text x="18" y="28" font-size="15" fill="#241f31" text-anchor="start" font-weight="bold" font-family="sans-serif">3  Traffic</text>
+<text x="18" y="364" font-size="12" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="sans-serif">Measured on the interfaces, and drawn only while it is. Grey means nothing went through.</text>
+<rect x="160.0" y="42" width="300" height="28" rx="14" fill="#e3e2e1"/>
+<text x="198.0" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Addresses</text>
+<text x="272.5" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Routing</text>
+<text x="347.0" y="60" font-size="11.5" fill="#5e5c64" text-anchor="middle" font-weight="normal" font-family="sans-serif">Path</text>
+<rect x="385.5" y="44" width="72" height="24" rx="12" fill="#fff"/>
+<text x="421.5" y="60" font-size="11.5" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">Traffic</text>
+<line x1="60.0" y1="215.0" x2="190.0" y2="215.0" stroke="#1c71d8" stroke-width="6" stroke-linecap="round" />
+<line x1="190.0" y1="215.0" x2="310.0" y2="105.0" stroke="#9a9996" stroke-width="2" stroke-linecap="round" />
+<line x1="310.0" y1="105.0" x2="430.0" y2="215.0" stroke="#9a9996" stroke-width="2" stroke-linecap="round" />
+<line x1="190.0" y1="215.0" x2="430.0" y2="215.0" stroke="#1c71d8" stroke-width="6" stroke-linecap="round" />
+<line x1="430.0" y1="215.0" x2="560.0" y2="215.0" stroke="#1c71d8" stroke-width="6" stroke-linecap="round" />
+<rect x="39" y="194" width="42" height="42" rx="10" fill="#2190a4"/>
+<rect x="50" y="206" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M55 225h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<text x="60" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">pc1</text>
+<rect x="169" y="194" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M179 215h22M190 204v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="190" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r1</text>
+<rect x="289" y="84" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M299 105h22M310 94v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="310" y="146" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r2</text>
+<rect x="409" y="194" width="42" height="42" rx="10" fill="#1c71d8"/>
+<path d="M419 215h22M430 204v22" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>
+<text x="430" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">r3</text>
+<rect x="539" y="194" width="42" height="42" rx="10" fill="#2190a4"/>
+<rect x="550" y="206" width="20" height="14" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M555 225h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+<text x="560" y="256" font-size="13" fill="#241f31" text-anchor="middle" font-weight="bold" font-family="sans-serif">srv</text>
+<rect x="84.0" y="178" width="82.0" height="21" rx="10" fill="#fff" stroke="#1c71d8"/>
+<text x="125" y="193" font-size="11" fill="#1c71d8" text-anchor="middle" font-weight="normal" font-family="sans-serif">6.0 Mbit/s</text>
+<rect x="269.0" y="228" width="82.0" height="21" rx="10" fill="#fff" stroke="#1c71d8"/>
+<text x="310" y="243" font-size="11" fill="#1c71d8" text-anchor="middle" font-weight="normal" font-family="sans-serif">6.0 Mbit/s</text>
+<rect x="454.0" y="178" width="82.0" height="21" rx="10" fill="#fff" stroke="#1c71d8"/>
+<text x="495" y="193" font-size="11" fill="#1c71d8" text-anchor="middle" font-weight="normal" font-family="sans-serif">6.0 Mbit/s</text>
+</g>
+<g transform="translate(644 404)"><rect width="620" height="380" rx="14" fill="#fafafa" stroke="#deddda"/>
+<text x="18" y="28" font-size="15" fill="#241f31" text-anchor="start" font-weight="bold" font-family="sans-serif">4  What happened</text>
+<text x="18" y="364" font-size="12" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="sans-serif">A tab in the drawer. Click a line, and what it is about is selected in the drawing.</text>
+<rect x="18" y="50" width="584" height="276" rx="10" fill="#fff" stroke="#deddda"/>
+<line x1="118" y1="82" x2="118" y2="124" stroke="#deddda" stroke-width="2"/>
+<text x="34" y="86" font-size="12.5" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="monospace">12:04:31</text>
+<circle cx="118.0" cy="82.0" r="7" fill="#c01c28" stroke="#fff" stroke-width="2"/>
+<text x="140" y="86" font-size="13.5" fill="#241f31" text-anchor="start" font-weight="normal" font-family="sans-serif">r1-r3 was unplugged</text>
+<line x1="118" y1="124" x2="118" y2="166" stroke="#deddda" stroke-width="2"/>
+<text x="34" y="128" font-size="12.5" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="monospace">12:04:36</text>
+<circle cx="118.0" cy="124.0" r="7" fill="#c88800" stroke="#fff" stroke-width="2"/>
+<text x="140" y="128" font-size="13.5" fill="#241f31" text-anchor="start" font-weight="normal" font-family="sans-serif">r1 lost its neighbour r3, IPv4 and IPv6</text>
+<line x1="118" y1="166" x2="118" y2="208" stroke="#deddda" stroke-width="2"/>
+<text x="34" y="170" font-size="12.5" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="monospace">12:04:36</text>
+<circle cx="118.0" cy="166.0" r="7" fill="#c88800" stroke="#fff" stroke-width="2"/>
+<text x="140" y="170" font-size="13.5" fill="#241f31" text-anchor="start" font-weight="normal" font-family="sans-serif">r3 lost its neighbour r1, IPv4 and IPv6</text>
+<line x1="118" y1="208" x2="118" y2="250" stroke="#deddda" stroke-width="2"/>
+<text x="34" y="212" font-size="12.5" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="monospace">12:04:37</text>
+<circle cx="118.0" cy="208.0" r="7" fill="#1c71d8" stroke="#fff" stroke-width="2"/>
+<text x="140" y="212" font-size="13.5" fill="#241f31" text-anchor="start" font-weight="normal" font-family="sans-serif">r1: 10.0.3.0/24 now goes through r2</text>
+<line x1="118" y1="250" x2="118" y2="292" stroke="#deddda" stroke-width="2"/>
+<text x="34" y="254" font-size="12.5" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="monospace">12:04:37</text>
+<circle cx="118.0" cy="250.0" r="7" fill="#1c71d8" stroke="#fff" stroke-width="2"/>
+<text x="140" y="254" font-size="13.5" fill="#241f31" text-anchor="start" font-weight="normal" font-family="sans-serif">r1: 2001:db8:3::/64 now goes through r2</text>
+<text x="34" y="296" font-size="12.5" fill="#5e5c64" text-anchor="start" font-weight="normal" font-family="monospace">12:04:38</text>
+<circle cx="118.0" cy="292.0" r="7" fill="#26a269" stroke="#fff" stroke-width="2"/>
+<text x="140" y="296" font-size="13.5" fill="#241f31" text-anchor="start" font-weight="normal" font-family="sans-serif">pc1 reaches srv again, after 7 seconds</text>
+</g></svg>
