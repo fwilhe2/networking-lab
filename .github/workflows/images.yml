@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Publishes the images nodes run on to ghcr.io. Each architecture is built as `networking-lab build`
+# does it and has to run real labs first. The tag people pull moves only when both have.
+name: Images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - engine/images/**
+      - .github/workflows/images.yml
+  schedule:
+    # Debian's security updates, every Monday.
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  RELEASE: trixie
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run --locked --bin networking-lab -- build --engine docker
+      - run: cargo test --locked --test engine -- --nocapture
+        env:
+          NETWORKING_LAB_TEST_ENGINE: docker
+      - name: Push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in networking-lab-base networking-lab-router; do
+            docker tag "$image:$RELEASE" "$REGISTRY/$image:$RELEASE-${{ matrix.arch }}"
+            docker push "$REGISTRY/$image:$RELEASE-${{ matrix.arch }}"
+          done
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Point the tag at both architectures
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in networking-lab-base networking-lab-router; do
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$REGISTRY/$image:$RELEASE" \
+              "$REGISTRY/$image:$RELEASE-amd64" "$REGISTRY/$image:$RELEASE-arm64"
+            docker buildx imagetools inspect "$REGISTRY/$image:$RELEASE"
+          done

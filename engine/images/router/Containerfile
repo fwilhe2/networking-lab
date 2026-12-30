@@ -10,6 +10,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 LABEL io.github.fwilhe2.networking-lab.image="router"
+LABEL org.opencontainers.image.source="https://github.com/fwilhe2/networking-lab"
 # What systemd would run, minus systemd: watchfrr starts the daemons that /etc/frr/daemons
 # names, and stays in the foreground.
 CMD ["bash", "-c", "source /usr/lib/frr/frrcommon.sh; exec /usr/lib/frr/watchfrr $(daemon_list)"]

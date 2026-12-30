@@ -25,5 +25,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 LABEL io.github.fwilhe2.networking-lab.image="base"
+LABEL org.opencontainers.image.source="https://github.com/fwilhe2/networking-lab"
 # Nothing to run: a node idles until you exec into it. `--init` (set by networking-lab) is PID 1.
 CMD ["sleep", "infinity"]
