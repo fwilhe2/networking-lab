@@ -227,6 +227,7 @@ pub fn free_name(t: &Topology, kind: Kind) -> String {
         Kind::Host => "pc",
         Kind::Router => "r",
         Kind::Server => "srv",
+        Kind::Switch => "sw",
     };
     (1..).map(|i| format!("{stem}{i}")).find(|n| !t.nodes.contains_key(n)).expect("numbers do not end")
 }

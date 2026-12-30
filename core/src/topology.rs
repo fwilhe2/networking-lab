@@ -61,16 +61,19 @@ pub enum Kind {
     Router,
     /// A host that runs something worth reaching.
     Server,
+    /// Passes frames on by MAC address, within a VLAN. It has no address of its own.
+    Switch,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Host, Kind::Router, Kind::Server];
+    pub const ALL: [Kind; 4] = [Kind::Host, Kind::Router, Kind::Server, Kind::Switch];
 
     pub fn id(self) -> &'static str {
         match self {
             Kind::Host => "host",
             Kind::Router => "router",
             Kind::Server => "server",
+            Kind::Switch => "switch",
         }
     }
 
@@ -80,6 +83,7 @@ impl Kind {
             Kind::Host => "Host",
             Kind::Router => "Router",
             Kind::Server => "Server",
+            Kind::Switch => "Switch",
         }
     }
 }
@@ -102,7 +106,7 @@ pub enum Routing {
 pub enum LinkKind {
     /// Point to point, exactly two ends.
     Cable,
-    /// A switch, any number of members.
+    /// Any number of members that all hear each other, as on a switch without settings.
     Segment,
 }
 
@@ -168,6 +172,8 @@ pub struct Node {
     pub routes: Vec<Route>,
     /// Files to place in the node, by absolute path. They win over generated ones.
     pub files: IndexMap<String, String>,
+    /// A switch's priority in the spanning tree. The lowest becomes the root.
+    pub priority: Option<u16>,
 }
 
 impl Node {
@@ -191,9 +197,22 @@ pub struct Link {
     /// Connected to the world outside the lab.
     pub external: bool,
     pub members: Vec<Member>,
+    /// The VLAN of frames without a tag. Beside `vlans` it is the trunk's native VLAN.
+    pub vlan: Option<u16>,
+    /// The VLANs whose frames carry a tag, which makes this a trunk.
+    pub vlans: Vec<u16>,
 }
 
+/// Where frames belong on a switch that was told nothing.
+pub const DEFAULT_VLAN: u16 = 1;
+
 impl Link {
+    /// The VLAN of frames without a tag, once a switch is on this link. A trunk that names no
+    /// native VLAN carries none.
+    pub fn untagged(&self) -> Option<u16> {
+        self.vlan.or(self.vlans.is_empty().then_some(DEFAULT_VLAN))
+    }
+
     pub fn subnet(&self, family: Family) -> Option<IpNet> {
         self.subnets.iter().copied().find(|s| Family::of_net(*s) == family)
     }
@@ -315,6 +334,7 @@ mod raw {
         routes: Vec<String>,
         #[serde(default)]
         files: IndexMap<String, String>,
+        priority: Option<u16>,
     }
 
     #[derive(Deserialize)]
@@ -327,6 +347,9 @@ mod raw {
         #[serde(default)]
         external: bool,
         members: Option<Members>,
+        vlan: Option<u16>,
+        #[serde(default)]
+        vlans: OneOrMany<u16>,
     }
 
     fn address(text: &str) -> Result<IpAddr, String> {
@@ -368,6 +391,7 @@ mod raw {
                 gateways: self.gateway.into_vec().iter().map(|a| address(a)).collect::<Result<_, _>>()?,
                 routes: self.routes.iter().map(|r| r.parse()).collect::<Result<_, _>>()?,
                 files: self.files,
+                priority: self.priority,
             })
         }
     }
@@ -404,6 +428,8 @@ mod raw {
                 subnets: self.subnet.into_vec().iter().map(|s| subnet(s)).collect::<Result<_, _>>()?,
                 external: self.external,
                 members,
+                vlan: self.vlan,
+                vlans: self.vlans.into_vec(),
             })
         }
     }
@@ -488,6 +514,20 @@ mod tests {
         assert_eq!(t.nodes["r"].files["/etc/motd"], "hi");
         assert!(t.links[0].external);
         assert_eq!(t.layout["r"], Position { x: 10.0, y: 20.5 });
+    }
+
+    #[test]
+    fn a_cable_to_a_switch_is_in_a_vlan_or_carries_several() {
+        let t = parse(
+            "name='t'\n[nodes]\na={}\ns={kind='switch',priority=4096}\nr={kind='router'}\n\
+             [[links]]\nvlan=10\nmembers=['a','s']\n[[links]]\nvlans=[10,20]\nmembers=['s','r']\n\
+             [[links]]\nname='x'\nvlans=[10,20]\nvlan=99\nmembers=['s','r']\n\
+             [[links]]\nname='y'\nmembers=['s','r']",
+        );
+        assert_eq!((t.nodes["s"].kind, t.nodes["s"].priority), (Kind::Switch, Some(4096)));
+        let untagged: Vec<_> = t.links.iter().map(|l| l.untagged()).collect();
+        assert_eq!(untagged, [Some(10), None, Some(99), Some(DEFAULT_VLAN)]);
+        assert_eq!(t.links[1].vlans, [10, 20]);
     }
 
     #[test]

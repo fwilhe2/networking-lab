@@ -10,6 +10,7 @@ pub mod connection;
 pub mod edit;
 pub mod frr;
 pub mod journey;
+pub mod lan;
 pub mod layout;
 pub mod packet;
 pub mod plan;
@@ -25,7 +26,7 @@ pub use edit::{Edit, LinkChange, NodeChange};
 pub use journey::{Frame, Hop, Journey, Traffic};
 pub use packet::{Layer, Packet};
 pub use plan::{
-    Diagnostic, Level, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Via, default_image, plan,
+    Diagnostic, Level, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Port, Via, default_image, plan,
 };
 pub use probe::Probe;
 pub use topology::{

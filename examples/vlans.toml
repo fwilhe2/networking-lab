@@ -1,0 +1,57 @@
+# Two switches, two VLANs, and one router that joins them.
+#
+# Staff (10) and guests (20) share the switches and the cables between them, and hear nothing of
+# each other: that is what a VLAN is for. To talk they go through r1, which has one cable and a
+# leg in each VLAN on it. That is called a router on a stick.
+#
+# There are two cables between the switches, so that one can break. Frames would circle between
+# them for ever, so the spanning tree protocol keeps one of them closed until it is needed:
+#
+#     networking-lab exec examples/vlans.toml sw2 bridge link
+#     networking-lab unplug examples/vlans.toml uplink1
+#     networking-lab exec examples/vlans.toml sw2 bridge link
+name = "vlans"
+
+[nodes]
+r1 = { kind = "router" }
+# The lowest priority becomes the root of the tree.
+sw1 = { kind = "switch", priority = 4096 }
+sw2 = { kind = "switch" }
+staff1 = {}
+staff2 = {}
+guest1 = {}
+guest2 = {}
+
+# A trunk: frames carry a tag that says which VLAN they are in.
+[[links]]
+vlans = [10, 20]
+members = ["r1", "sw1"]
+
+[[links]]
+name = "uplink1"
+vlans = [10, 20]
+members = ["sw1", "sw2"]
+
+[[links]]
+name = "uplink2"
+vlans = [10, 20]
+members = ["sw1", "sw2"]
+
+# A subnet belongs to a VLAN and not to a cable. It is written once, on any link of the VLAN.
+[[links]]
+vlan = 10
+subnet = ["10.90.10.0/24", "2001:db8:910::/64"]
+members = ["sw1", "staff1"]
+
+[[links]]
+vlan = 20
+subnet = ["10.90.20.0/24", "2001:db8:920::/64"]
+members = ["sw1", "guest1"]
+
+[[links]]
+vlan = 10
+members = ["sw2", "staff2"]
+
+[[links]]
+vlan = 20
+members = ["sw2", "guest2"]

@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 use ipnet::IpNet;
 use serde::Serialize;
 
+use crate::lan::{Lan, is_switch, is_switched, lans};
 use crate::topology::{Family, Kind, Link, LinkKind, Routing, Topology, is_name};
 use crate::{caddy, frr};
 
@@ -74,13 +75,49 @@ impl fmt::Display for PlanRoute {
     }
 }
 
+/// The VLANs on a cable with a switch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Port {
+    /// The VLAN of frames without a tag.
+    pub untagged: Option<u16>,
+    pub tagged: Vec<u16>,
+}
+
+impl Port {
+    pub fn is_trunk(&self) -> bool {
+        !self.tagged.is_empty()
+    }
+}
+
+impl fmt::Display for Port {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let list = self.tagged.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
+        match (self.untagged, self.tagged.len()) {
+            (Some(v), 0) => write!(f, "VLAN {v}"),
+            (Some(v), _) => write!(f, "trunk {list}, native {v}"),
+            (None, _) => write!(f, "trunk {list}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PlanInterface {
-    /// `eth0`, `eth1`, … in the order the links are written.
+    /// `eth0`, `eth1`, … in the order the links are written. A leg in a tagged VLAN is called
+    /// after the interface it is on: `eth0.10`.
     pub name: String,
     pub link: String,
     /// At most one per family, IPv4 first.
     pub addresses: Vec<IpNet>,
+    /// The VLAN whose tag its frames carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<u16>,
+    /// Set on a switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<Port>,
+    /// Those with the same one hear each other. None where nothing is said without a tag. Not in
+    /// the digest of a node: it is about the others.
+    #[serde(skip)]
+    pub lan: Option<String>,
 }
 
 impl PlanInterface {
@@ -100,11 +137,25 @@ pub struct PlanNode {
     pub masquerade: Vec<String>,
     /// Files by absolute path.
     pub files: IndexMap<String, String>,
+    /// A switch's priority in the spanning tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u16>,
 }
 
 impl PlanNode {
+    /// Where its cable goes in. What it has in the VLANs on that cable is not meant.
     pub fn interface_on(&self, link: &str) -> Option<&PlanInterface> {
         self.interfaces.iter().find(|i| i.link == link)
+    }
+
+    /// Where it is part of a broadcast domain.
+    pub fn interface_in(&self, lan: &str) -> Option<&PlanInterface> {
+        self.interfaces.iter().find(|i| i.lan.as_deref() == Some(lan))
+    }
+
+    /// Whether they hear each other without a router.
+    fn hears(&self, other: &PlanInterface) -> bool {
+        other.lan.as_deref().is_some_and(|l| self.interface_in(l).is_some())
     }
 
     /// The first address of a family, which is where others reach this node.
@@ -117,8 +168,12 @@ impl PlanNode {
 pub struct PlanNetwork {
     pub name: String,
     pub kind: LinkKind,
+    /// None on a link with a switch, which only carries frames.
     pub subnets: Vec<IpNet>,
     pub external: bool,
+    /// Set on a link with a switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<Port>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -140,13 +195,13 @@ impl Plan {
     }
 
     /// What a node calls the others, for its `/etc/hosts`. Of a node with several addresses it
-    /// gets those on a link both are on, or else the first of each kind.
+    /// gets those where both hear each other, or else the first of each kind.
     pub fn names(&self, node: &str) -> Vec<(&str, IpAddr)> {
-        let Some(me) = self.node(node) else { return Vec::new() };
+        let Some(me) = self.node(node).filter(|n| n.kind != Kind::Switch) else { return Vec::new() };
         let mut out = Vec::new();
         for other in self.nodes.iter().filter(|n| n.name != node) {
             for family in Family::ALL {
-                let shared = other.interfaces.iter().filter(|i| me.interface_on(&i.link).is_some());
+                let shared = other.interfaces.iter().filter(|i| me.hears(i));
                 let near = shared.filter_map(|i| i.address(family)).map(|a| a.addr()).next();
                 out.extend(near.or(other.address(family)).map(|a| (other.name.as_str(), a)));
             }
@@ -159,7 +214,8 @@ impl Plan {
 /// per node. All are Debian stable, and published by `.github/workflows/images.yml`.
 pub fn default_image(kind: Kind) -> &'static str {
     match kind {
-        Kind::Host => "ghcr.io/fwilhe2/networking-lab-base:trixie",
+        // A switch is a bridge in the kernel, which `ip` and `bridge` set up.
+        Kind::Host | Kind::Switch => "ghcr.io/fwilhe2/networking-lab-base:trixie",
         Kind::Router => "ghcr.io/fwilhe2/networking-lab-router:trixie",
         Kind::Server => "ghcr.io/fwilhe2/networking-lab-server:trixie",
     }
@@ -196,20 +252,21 @@ fn to_addr(family: Family, n: u128) -> IpAddr {
 
 /// Settles every address and route, and says what is wrong or odd.
 pub fn plan(topology: &Topology) -> Plan {
+    let lans = lans(topology);
     let mut plan = Plan {
         lab: topology.name.clone(),
         networks: Vec::new(),
         nodes: Vec::new(),
-        diagnostics: validate(topology),
+        diagnostics: validate(topology, &lans),
     };
     if !plan.is_ok() {
         return plan;
     }
-    let addresses = allocate(topology, &mut plan.diagnostics);
+    let addresses = allocate(topology, &lans, &mut plan.diagnostics);
     let nodes = topology
         .nodes
         .keys()
-        .map(|name| plan_node(topology, name, &addresses, &mut plan.diagnostics))
+        .map(|name| plan_node(topology, &lans, name, &addresses, &mut plan.diagnostics))
         .collect();
     if plan.is_ok() {
         plan.nodes = nodes;
@@ -219,15 +276,23 @@ pub fn plan(topology: &Topology) -> Plan {
             .map(|l| PlanNetwork {
                 name: l.name.clone(),
                 kind: l.kind,
-                subnets: Family::ALL.iter().filter_map(|f| l.subnet(*f)).collect(),
+                subnets: match is_switched(topology, l) {
+                    true => Vec::new(),
+                    false => Family::ALL.iter().filter_map(|f| l.subnet(*f)).collect(),
+                },
                 external: l.external,
+                port: is_switched(topology, l).then(|| port(l)),
             })
             .collect();
     }
     plan
 }
 
-fn validate(t: &Topology) -> Vec<Diagnostic> {
+fn port(link: &Link) -> Port {
+    Port { untagged: link.untagged(), tagged: link.vlans.clone() }
+}
+
+fn validate(t: &Topology, lans: &[Lan]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let mut err = |m: String| out.push(Diagnostic::error(m));
 
@@ -237,6 +302,17 @@ fn validate(t: &Topology) -> Vec<Diagnostic> {
         }
         if node.routing == Routing::Ospf && node.kind != Kind::Router {
             err(format!("{name}: only a router can run OSPF"));
+        }
+        if node.kind == Kind::Switch {
+            if !node.gateways.is_empty() || !node.routes.is_empty() {
+                err(format!("{name}: a switch has no addresses, so it has no routes or gateways"));
+            }
+            // The protocol keeps the lower bits for itself.
+            if node.priority.is_some_and(|p| p % 4096 != 0) {
+                err(format!("{name}: a spanning tree priority is a multiple of 4096, from 0 to 61440"));
+            }
+        } else if node.priority.is_some() {
+            err(format!("{name}: only a switch has a spanning tree priority"));
         }
         for path in node.files.keys().filter(|p| !p.starts_with('/') || p.ends_with('/')) {
             err(format!("{name}: file \"{path}\" needs an absolute path"));
@@ -249,8 +325,9 @@ fn validate(t: &Topology) -> Vec<Diagnostic> {
     }
 
     let mut link_names = HashSet::new();
-    for link in &t.links {
+    for (index, link) in t.links.iter().enumerate() {
         let l = &link.name;
+        let switched = is_switched(t, link);
         if !link_names.insert(l) {
             err(format!("two links are called {l}"));
         }
@@ -260,8 +337,29 @@ fn validate(t: &Topology) -> Vec<Diagnostic> {
         if link.kind == LinkKind::Cable && link.members.len() != 2 {
             err(format!("{l}: a cable joins exactly two nodes, this one has {}", link.members.len()));
         }
-        if link.subnets.is_empty() {
-            err(format!("{l}: needs a subnet"));
+        let mut vlans = HashSet::new();
+        for v in link.vlan.iter().chain(&link.vlans) {
+            if !(1..=4094).contains(v) {
+                err(format!("{l}: {v} is not a VLAN; they go from 1 to 4094"));
+            }
+            if !vlans.insert(v) {
+                err(format!("{l}: VLAN {v} is there twice, and frames either carry its tag or do not"));
+            }
+        }
+        if !switched {
+            if !vlans.is_empty() {
+                err(format!("{l}: only a link with a switch has VLANs"));
+            }
+            if link.subnets.is_empty() {
+                err(format!("{l}: needs a subnet"));
+            }
+        } else if link.external {
+            err(format!("{l}: a switch cannot lead out of the lab; put a router in between"));
+        }
+        if link.untagged().is_none() && !link.subnets.is_empty() {
+            err(format!(
+                "{l}: a trunk carries several VLANs, so write the subnet on a link that is in one of them"
+            ));
         }
         for family in Family::ALL {
             if link.subnets.iter().filter(|s| Family::of_net(**s) == family).count() > 1 {
@@ -269,7 +367,6 @@ fn validate(t: &Topology) -> Vec<Diagnostic> {
             }
         }
         let mut seen = HashSet::new();
-        let mut used = HashSet::new();
         for m in &link.members {
             let n = &m.node;
             let Some(node) = t.nodes.get(n) else {
@@ -279,51 +376,105 @@ fn validate(t: &Topology) -> Vec<Diagnostic> {
             if !seen.insert(n) {
                 err(format!("{l}: {n} is attached twice"));
             }
+            if node.kind == Kind::Switch {
+                if !m.addresses.is_empty() {
+                    err(format!("{l}: {n} is a switch and has no address"));
+                }
+                continue;
+            }
+            let here: Vec<&Lan> = lans.iter().filter(|lan| lan.place(index).is_some()).collect();
             for a in &m.addresses {
                 let family = Family::of(*a);
                 if !node.speaks(family) {
                     err(format!("{l}: {n} does not speak {family}, but is given {a}"));
                 }
-                match link.subnet(family) {
-                    None => err(format!("{l}: {a} is given to {n}, but the link has no {family} subnet")),
-                    Some(s) if !s.contains(a) => err(format!("{l}: {a} is not in {s}")),
-                    Some(s) if !usable(s).contains(&to_int(*a)) => {
+                let subnets: Vec<IpNet> = here.iter().filter_map(|lan| lan.subnet(t, family)).collect();
+                match subnets.iter().find(|s| s.contains(a)) {
+                    None if subnets.is_empty() => {
+                        err(format!("{l}: {a} is given to {n}, but the link has no {family} subnet"));
+                    }
+                    None => {
+                        let list = subnets.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(" or ");
+                        err(format!("{l}: {a} is not in {list}"));
+                    }
+                    Some(s) if !usable(*s).contains(&to_int(*a)) => {
                         let what = if family == Family::V4 { "network or broadcast" } else { "all-routers" };
                         err(format!("{l}: {a} is the {what} address of {s}"));
                     }
                     Some(_) => {}
                 }
-                if !used.insert(a) {
-                    err(format!("{l}: {a} is used twice"));
-                }
             }
-            for family in Family::ALL {
-                if m.addresses.iter().filter(|a| Family::of(**a) == family).count() > 1 {
-                    err(format!("{l}: {n} has more than one {family} address"));
+            for lan in here {
+                for subnet in Family::ALL.iter().filter_map(|f| lan.subnet(t, *f)) {
+                    if m.addresses.iter().filter(|a| subnet.contains(*a)).count() > 1 {
+                        err(format!("{l}: {n} has more than one {} address", Family::of_net(subnet)));
+                    }
                 }
             }
         }
     }
 
-    for (i, a) in t.links.iter().enumerate() {
-        for b in &t.links[i + 1..] {
-            for (x, y) in a.subnets.iter().flat_map(|x| b.subnets.iter().map(move |y| (x, y))) {
+    for lan in lans {
+        let title = lan.title(t);
+        let mut used = HashSet::new();
+        for a in lan.places.iter().flat_map(|p| &t.links[p.link].members).flat_map(|m| &m.addresses) {
+            // On a trunk it may be one of another VLAN, which is looked at in its turn.
+            let mine = Family::ALL.iter().any(|f| lan.subnet(t, *f).is_some_and(|s| s.contains(a)));
+            if mine && !used.insert(a) {
+                err(format!("{title}: {a} is used twice"));
+            }
+        }
+        if lan.vlan.is_none() {
+            continue;
+        }
+        for family in Family::ALL {
+            let written = lan.untagged(t).filter_map(|l| Some((&l.name, l.subnet(family)?)));
+            let written: Vec<_> = written.collect();
+            if let Some((other, b)) = written.iter().find(|(_, s)| *s != written[0].1) {
+                let (first, a) = written[0];
+                err(format!(
+                    "{first} ({a}) and {other} ({b}) are joined by a switch, in one VLAN. It has one \
+                     {family} subnet, or they need two VLANs"
+                ));
+            }
+        }
+        let ends = lan.places.iter().flat_map(|p| &t.links[p.link].members);
+        let mut ends = ends.filter(|m| t.nodes.contains_key(&m.node) && !is_switch(t, &m.node));
+        if let Some(end) = ends.next()
+            && Family::ALL.iter().all(|f| lan.subnet(t, *f).is_none())
+        {
+            err(match lan.untagged(t).next() {
+                Some(l) => format!("{title}: needs a subnet, written on {} say", l.name),
+                None => format!(
+                    "{title}: {} is in it, but no link has it without a tag, so its subnet cannot be written",
+                    end.node
+                ),
+            });
+        }
+    }
+
+    for (i, a) in lans.iter().enumerate() {
+        for b in &lans[i + 1..] {
+            let of =
+                |lan: &Lan| Family::ALL.map(|f| lan.subnet(t, f)).into_iter().flatten().collect::<Vec<_>>();
+            let (ours, theirs) = (of(a), of(b));
+            for (x, y) in ours.iter().flat_map(|x| theirs.iter().map(move |y| (x, y))) {
                 if x.contains(y) || y.contains(x) {
-                    err(format!("{} ({x}) overlaps {} ({y})", a.name, b.name));
+                    err(format!("{} ({x}) overlaps {} ({y})", a.title(t), b.title(t)));
                 }
             }
         }
     }
 
-    for link in &t.links {
+    for (index, link) in t.links.iter().enumerate() {
         let l = &link.name;
         if link.members.len() + usize::from(link.external) < 2 {
             out.push(Diagnostic::warning(format!("{l} has fewer than two members")));
         }
-        for m in &link.members {
+        for m in link.members.iter().filter(|m| !is_switch(t, &m.node)) {
             if let Some(node) = t.nodes.get(&m.node)
                 && let [family] = node.families[..]
-                && link.subnet(family).is_none()
+                && !lans.iter().any(|lan| lan.place(index).is_some() && lan.subnet(t, family).is_some())
             {
                 let n = &m.node;
                 out.push(Diagnostic::warning(format!(
@@ -338,48 +489,97 @@ fn validate(t: &Topology) -> Vec<Diagnostic> {
     out
 }
 
-type Addresses = HashMap<(String, String), Vec<IpNet>>;
+/// By domain, link and node.
+type Addresses = HashMap<(String, String, String), Vec<IpNet>>;
 
 /// Routers first, then hosts, each in the order written, from the bottom of the subnet up. With
 /// both families in step, a node's last digits match: 10.0.1.2 and 2001:db8:1::2.
-fn allocate(t: &Topology, diagnostics: &mut Vec<Diagnostic>) -> Addresses {
+fn allocate(t: &Topology, lans: &[Lan], diagnostics: &mut Vec<Diagnostic>) -> Addresses {
     let mut out = Addresses::new();
-    for link in &t.links {
-        let mut order: Vec<_> = link.members.iter().collect();
-        order.sort_by_key(|m| t.nodes[&m.node].kind != Kind::Router);
+    for lan in lans {
+        let on = |link: &'_ usize| t.links[*link].members.iter().filter(|m| !is_switch(t, &m.node));
+        let links: Vec<usize> = lan.places.iter().map(|p| p.link).collect();
+        let mut order: Vec<_> = links.iter().flat_map(|l| on(l).map(|m| (&t.links[*l].name, m))).collect();
+        order.sort_by_key(|(_, m)| t.nodes[&m.node].kind != Kind::Router);
         for family in Family::ALL {
-            let Some(subnet) = link.subnet(family) else { continue };
+            let Some(subnet) = lan.subnet(t, family) else { continue };
             let taken: HashSet<IpAddr> =
-                link.members.iter().flat_map(|m| m.addresses.iter().copied()).collect();
+                order.iter().flat_map(|(_, m)| m.addresses.iter().copied()).collect();
             let mut free = usable(subnet).map(|n| to_addr(family, n)).filter(|a| !taken.contains(a));
-            for m in order.iter().filter(|m| t.nodes[&m.node].speaks(family)) {
-                let written = m.addresses.iter().copied().find(|a| Family::of(*a) == family);
+            for (link, m) in order.iter().filter(|(_, m)| t.nodes[&m.node].speaks(family)) {
+                let written = m.addresses.iter().copied().find(|a| subnet.contains(a));
                 let Some(addr) = written.or_else(|| free.next()) else {
                     diagnostics.push(Diagnostic::error(format!(
                         "{}: {subnet} has no address left for {}",
-                        link.name, m.node
+                        lan.title(t),
+                        m.node
                     )));
                     continue;
                 };
                 let net = IpNet::new(addr, subnet.prefix_len()).expect("the subnet's own prefix");
-                out.entry((link.name.clone(), m.node.clone())).or_default().push(net);
+                let place = (lan.name.clone(), link.to_string(), m.node.clone());
+                out.entry(place).or_default().push(net);
             }
         }
     }
     out
 }
 
-fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut Vec<Diagnostic>) -> PlanNode {
+/// One interface for each cable, and on a trunk one more for each VLAN with a tag.
+fn interfaces(t: &Topology, lans: &[Lan], name: &str, addresses: &Addresses) -> Vec<PlanInterface> {
+    let mut out = Vec::new();
+    let links = t.links.iter().enumerate().filter(|(_, l)| l.has(name));
+    for (nth, (index, link)) in links.enumerate() {
+        let cable = PlanInterface {
+            name: format!("eth{nth}"),
+            link: link.name.clone(),
+            addresses: Vec::new(),
+            tag: None,
+            port: None,
+            lan: None,
+        };
+        if is_switch(t, name) {
+            out.push(PlanInterface { port: Some(port(link)), ..cable });
+            continue;
+        }
+        let here = |tagged: bool| {
+            lans.iter().filter_map(move |lan| {
+                lan.place(index).filter(|p| p.tag.is_some() == tagged).map(|p| (lan, p))
+            })
+        };
+        let on = |lan: &Lan| {
+            let place = (lan.name.clone(), link.name.clone(), name.to_string());
+            addresses.get(&place).cloned().unwrap_or_default()
+        };
+        let plain = here(false).next().map(|(lan, _)| lan);
+        out.push(PlanInterface {
+            addresses: plain.map(on).unwrap_or_default(),
+            lan: plain.map(|lan| lan.name.clone()),
+            ..cable.clone()
+        });
+        let mut legs: Vec<_> = here(true).filter_map(|(lan, p)| Some((p.tag?, lan))).collect();
+        legs.sort_by_key(|(tag, _)| *tag);
+        out.extend(legs.into_iter().map(|(tag, lan)| PlanInterface {
+            name: format!("{}.{tag}", cable.name),
+            addresses: on(lan),
+            tag: Some(tag),
+            lan: Some(lan.name.clone()),
+            ..cable.clone()
+        }));
+    }
+    out
+}
+
+fn plan_node(
+    t: &Topology,
+    lans: &[Lan],
+    name: &str,
+    addresses: &Addresses,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> PlanNode {
     let node = &t.nodes[name];
-    let links: Vec<&Link> = t.links.iter().filter(|l| l.has(name)).collect();
-    let on = |link: &Link, node: &str| -> Vec<IpNet> {
-        addresses.get(&(link.name.clone(), node.to_string())).cloned().unwrap_or_default()
-    };
-    let interfaces: Vec<PlanInterface> = links
-        .iter()
-        .enumerate()
-        .map(|(i, l)| PlanInterface { name: format!("eth{i}"), link: l.name.clone(), addresses: on(l, name) })
-        .collect();
+    let interfaces = interfaces(t, lans, name, addresses);
+    let link_of = |i: &PlanInterface| t.links.iter().find(|l| l.name == i.link).expect("its own link");
 
     let mut routes = Vec::new();
     for family in Family::ALL {
@@ -388,18 +588,22 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
             continue;
         }
         let written = node.gateways.iter().copied().find(|g| Family::of(*g) == family);
+        let mine = || interfaces.iter().filter(|i| i.address(family).is_some());
         let router = || {
-            let mut others = links.iter().flat_map(|l| l.members.iter().map(move |m| (l, m)));
-            others.find_map(|(l, m)| {
-                let mine = on(l, name).iter().any(|a| Family::of_net(*a) == family);
-                (mine && t.nodes[&m.node].kind == Kind::Router)
-                    .then(|| on(l, &m.node).into_iter().find(|a| Family::of_net(*a) == family))
-                    .flatten()
-                    .map(|a| a.addr())
+            mine().find_map(|i| {
+                let lan = lans.iter().find(|l| Some(&l.name) == i.lan.as_ref())?;
+                let others = lan.places.iter().flat_map(|p| {
+                    let link = &t.links[p.link];
+                    link.members.iter().map(move |m| (link, m))
+                });
+                let mut routers = others.filter(|(_, m)| t.nodes[&m.node].kind == Kind::Router);
+                routers.find_map(|(link, m)| {
+                    let place = (lan.name.clone(), link.name.clone(), m.node.clone());
+                    addresses.get(&place)?.iter().find(|a| Family::of_net(**a) == family).map(|a| a.addr())
+                })
             })
         };
-        let outside =
-            || links.iter().find(|l| l.external && on(l, name).iter().any(|a| Family::of_net(*a) == family));
+        let outside = || mine().map(link_of).find(|l| l.external);
         let via = if let Some(g) = written {
             Via::Address(g)
         } else if let Some(r) = (node.kind != Kind::Router).then(router).flatten() {
@@ -429,14 +633,12 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
     }
 
     let masquerade = match node.kind {
-        Kind::Router => {
-            links.iter().zip(&interfaces).filter(|(l, _)| l.external).map(|(_, i)| i.name.clone()).collect()
-        }
-        Kind::Host | Kind::Server => Vec::new(),
+        Kind::Router => interfaces.iter().filter(|i| link_of(i).external).map(|i| i.name.clone()).collect(),
+        Kind::Host | Kind::Server | Kind::Switch => Vec::new(),
     };
     let image = node.image.clone().or_else(|| t.images.get(&node.kind).cloned());
     let mut files = match node.routing {
-        Routing::Ospf => ospf_files(t, name, &links, &interfaces, &routes),
+        Routing::Ospf => ospf_files(t, lans, name, &interfaces, &routes),
         Routing::Static => IndexMap::new(),
     };
     // Someone else's image may run another program, and have no place for this file.
@@ -452,30 +654,35 @@ fn plan_node(t: &Topology, name: &str, addresses: &Addresses, diagnostics: &mut 
         routes,
         masquerade,
         files,
+        priority: node.priority,
     }
 }
 
 fn ospf_files(
     t: &Topology,
+    lans: &[Lan],
     name: &str,
-    links: &[&Link],
     interfaces: &[PlanInterface],
     routes: &[PlanRoute],
 ) -> IndexMap<String, String> {
     let speaks_ospf = |n: &str| t.nodes[n].routing == Routing::Ospf;
-    let ospf: Vec<_> = links
-        .iter()
-        .zip(interfaces)
-        .filter(|(l, _)| !l.external)
-        .map(|(l, i)| frr::OspfInterface {
+    let mut ospf = Vec::new();
+    for i in interfaces {
+        let link = t.links.iter().find(|l| l.name == i.link).expect("its own link");
+        let Some(lan) = lans.iter().find(|l| Some(&l.name) == i.lan.as_ref()) else { continue };
+        if link.external {
+            continue;
+        }
+        let mut others = lan.places.iter().flat_map(|p| &t.links[p.link].members);
+        ospf.push(frr::OspfInterface {
             name: &i.name,
-            link: &l.name,
+            link: &link.name,
             v4: i.address(Family::V4).is_some(),
             v6: i.address(Family::V6).is_some(),
-            point_to_point: l.kind == LinkKind::Cable,
-            passive: !l.members.iter().any(|m| m.node != name && speaks_ospf(&m.node)),
-        })
-        .collect();
+            point_to_point: link.kind == LinkKind::Cable && lan.vlan.is_none(),
+            passive: !others.any(|m| m.node != name && speaks_ospf(&m.node)),
+        });
+    }
     let leaves = |family| routes.iter().any(|r| r.family() == family && matches!(r.via, Via::Outside(_)));
     let originate = frr::Originate { v4: leaves(Family::V4), v6: leaves(Family::V6) };
     let number = t.nodes.keys().filter(|n| speaks_ospf(n)).position(|n| n == name).unwrap_or(0) + 1;
@@ -597,6 +804,110 @@ mod tests {
         assert_eq!(r.masquerade, ["eth1"]);
         assert_eq!(routes(&p, "pc"), ["default via 10.0.1.1"]);
         assert!(!messages(&p).contains("fewer than two"), "one member and the world is a real link");
+    }
+
+    const VLANS: &str = include_str!("../../examples/vlans.toml");
+
+    #[test]
+    fn a_subnet_holds_for_all_of_a_vlan() {
+        let p = ok(VLANS);
+        assert_eq!(p.diagnostics, []);
+        assert_eq!(addrs(&p, "staff1"), ["10.90.10.2/24", "2001:db8:910::2/64"]);
+        assert_eq!(addrs(&p, "staff2"), ["10.90.10.3/24", "2001:db8:910::3/64"]);
+        assert_eq!(routes(&p, "guest2"), ["default via 10.90.20.1", "default via 2001:db8:920::1"]);
+        // The name of someone in another VLAN is there all the same.
+        assert_eq!(p.names("staff1").iter().filter(|(n, _)| *n == "guest2").count(), 2);
+        assert!(p.names("sw1").is_empty() && !p.names("r1").iter().any(|(n, _)| *n == "sw1"));
+    }
+
+    #[test]
+    fn a_router_has_a_leg_in_each_vlan_of_a_trunk() {
+        let p = ok(VLANS);
+        let r1 = p.node("r1").unwrap();
+        let legs: Vec<_> =
+            r1.interfaces.iter().map(|i| (i.name.as_str(), i.tag, i.addresses.len())).collect();
+        assert_eq!(legs, [("eth0", None, 0), ("eth0.10", Some(10), 2), ("eth0.20", Some(20), 2)]);
+        assert_eq!(r1.interface_on("r1-sw1").unwrap().name, "eth0");
+        assert!(r1.interfaces[0].lan.is_none(), "nothing is said without a tag there");
+    }
+
+    #[test]
+    fn a_switch_has_ports_and_no_addresses() {
+        let p = ok(VLANS);
+        let sw1 = p.node("sw1").unwrap();
+        let ports: Vec<_> = sw1.interfaces.iter().map(|i| i.port.as_ref().unwrap().to_string()).collect();
+        assert_eq!(ports, ["trunk 10, 20", "trunk 10, 20", "trunk 10, 20", "VLAN 10", "VLAN 20"]);
+        assert!(sw1.interfaces.iter().all(|i| i.addresses.is_empty() && i.lan.is_none()));
+        assert!(sw1.routes.is_empty());
+        assert_eq!(sw1.priority, Some(4096));
+        assert!(p.networks.iter().all(|n| n.subnets.is_empty() && n.port.is_some()));
+    }
+
+    #[test]
+    fn a_native_vlan_is_the_interface_itself() {
+        let p = ok("name='t'\n[nodes]\nr={kind='router'}\ns={kind='switch'}\na={}\n\
+                    [[links]]\nvlan=99\nvlans=[10]\nsubnet='10.0.99.0/24'\nmembers={r='10.0.10.9',s=[]}\n\
+                    [[links]]\nvlan=10\nsubnet='10.0.10.0/24'\nmembers=['a','s']");
+        assert_eq!(addrs(&p, "r"), ["10.0.99.1/24", "10.0.10.9/24"]);
+        assert_eq!(p.networks[0].port.as_ref().unwrap().to_string(), "trunk 10, native 99");
+    }
+
+    #[test]
+    fn routers_on_a_switch_are_neighbours_and_not_point_to_point() {
+        let p = ok("name='t'\n[nodes]\na={kind='router',routing='ospf'}\nb={kind='router',routing='ospf'}\n\
+                    s={kind='switch'}\n\
+                    [[links]]\nsubnet='10.0.0.0/24'\nmembers=['a','s']\n[[links]]\nmembers=['s','b']");
+        let config = &p.node("b").unwrap().files["/etc/frr/frr.conf"];
+        assert!(!config.contains("point-to-point") && !config.contains("passive"), "{config}");
+    }
+
+    #[test]
+    fn what_a_node_is_like_does_not_depend_on_its_vlans_name() {
+        let json = |p: &Plan| serde_json::to_string(p.node("pc1").unwrap()).unwrap();
+        let text = json(&ok(DEMO));
+        assert!(!text.contains("lan") && !text.contains("tag") && !text.contains("port"), "{text}");
+    }
+
+    #[test]
+    fn mistakes_with_switches_are_named() {
+        let nodes = "a={}\nb={}\nr={kind='router'}\ns={kind='switch'}";
+        let a = "[[links]]\nsubnet='10.0.0.0/24'\nmembers=['a','s']";
+        let cases = [
+            ("[[links]]\nmembers=['a','s']".into(), "VLAN 1 on a-s: needs a subnet"),
+            (format!("{a}\n[[links]]\nsubnet='10.1.0.0/24'\nmembers=['b','s']"), "joined by a switch"),
+            (format!("{a}\n[[links]]\nvlan=5\nsubnet='10.0.0.0/25'\nmembers=['b','s']"), "overlaps"),
+            (format!("{a}\n[[links]]\nvlan=0\nmembers=['b','s']"), "from 1 to 4094"),
+            (format!("{a}\n[[links]]\nvlan=5\nvlans=[5]\nmembers=['b','s']"), "there twice"),
+            (
+                "[[links]]\nvlan=5\nsubnet='10.0.0.0/24'\nmembers=['a','b']".into(),
+                "only a link with a switch",
+            ),
+            (format!("{a}\n[[links]]\nvlans=[5]\nmembers=['r','s']"), "r is in it"),
+            (
+                format!("{a}\n[[links]]\nvlans=[5]\nsubnet='10.5.0.0/24'\nmembers=['r','s']"),
+                "a trunk carries",
+            ),
+            ("[[links]]\nsubnet='10.0.0.0/24'\nmembers={a='auto',s='10.0.0.9'}".into(), "is a switch"),
+            (format!("{a}\n[[links]]\nname='x'\nexternal=true\nmembers=['s']"), "put a router"),
+            (
+                "[[links]]\nsubnet='10.0.0.0/24'\nmembers={a='10.0.0.5',s=[]}\n\
+                 [[links]]\nmembers={b='10.0.0.5',s=[]}"
+                    .into(),
+                "used twice",
+            ),
+        ];
+        for (links, want) in cases {
+            let p = plan_of(&format!("name='t'\n[nodes]\n{nodes}\n{links}"));
+            assert!(!p.is_ok() && messages(&p).contains(want), "{want:?} missing from:\n{}", messages(&p));
+        }
+        for (node, want) in [
+            ("s={kind='switch',priority=5}", "multiple of 4096"),
+            ("a={priority=4096}", "only a switch"),
+            ("s={kind='switch',gateway='10.0.0.1'}", "no routes"),
+        ] {
+            let p = plan_of(&format!("name='t'\n[nodes]\n{node}"));
+            assert!(messages(&p).contains(want), "{want:?} missing from:\n{}", messages(&p));
+        }
     }
 
     #[test]
