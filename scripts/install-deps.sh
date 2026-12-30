@@ -15,7 +15,7 @@ PATH="$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
 rust=()
 command -v cargo > /dev/null || rust=(rustup)
 
-# In both lists: a C compiler to link with, GTK and libadwaita for the window, VTE for a terminal
+# In both lists: a C compiler to link with, GTK and libadwaita for the window, VTE for the terminals
 # inside it, validators for the files in ui_gtk/data, and an engine to run labs on.
 . /etc/os-release
 case " $ID ${ID_LIKE:-} " in
@@ -41,7 +41,7 @@ if [ ${#rust[@]} -gt 0 ]; then
     if command -v rustup > /dev/null; then rustup default stable; else rustup-init -y; fi
 fi
 
-pkg-config --exists --print-errors 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5' vte-2.91-gtk4
+pkg-config --exists --print-errors 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5' 'vte-2.91-gtk4 >= 0.76'
 echo
 cargo --version
 podman --version

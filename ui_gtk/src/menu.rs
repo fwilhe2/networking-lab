@@ -129,7 +129,7 @@ impl Verb {
             Verb::Lab(Command::Up) => &["<Control>r"],
             Verb::Lab(Command::Down) => &["<Control><Shift>r"],
             Verb::Lab(Command::Check) => &["<Control>k"],
-            Verb::Lab(Command::Log) => &["<Control>l"],
+            Verb::Lab(Command::Log) => &["<Control>l", "<Control><Shift>l"],
             Verb::Lab(Command::Exec) => &["<Control>t"],
             Verb::Lab(Command::Rename) => &["F2"],
             Verb::Lab(_) => &[],
@@ -144,6 +144,12 @@ impl Verb {
             Verb::Own(Own::About) => &[],
             Verb::Own(Own::Close) => &["<Control>w"],
         }
+    }
+
+    /// Those left while a terminal has the keyboard. Control and a letter means something to a shell,
+    /// and Ctrl+R there must not start a lab.
+    pub fn accels_in_terminal(self) -> Vec<&'static str> {
+        self.accels().iter().copied().filter(|a| a.starts_with("<Control><Shift>")).collect()
     }
 }
 
@@ -222,6 +228,16 @@ mod tests {
                 assert!(!v.accels().iter().any(|a| w.accels().contains(a)), "{} and {}", v.id(), w.id());
             }
         }
+    }
+
+    #[test]
+    fn a_terminal_keeps_the_keys_a_shell_needs() {
+        for v in Verb::all() {
+            assert!(v.accels_in_terminal().iter().all(|a| a.starts_with("<Control><Shift>")), "{}", v.id());
+        }
+        // The way out of it without a pointer.
+        assert!(!Verb::Lab(Command::Log).accels_in_terminal().is_empty());
+        assert_eq!(Verb::Lab(Command::Up).accels_in_terminal(), [""; 0]);
     }
 
     #[test]

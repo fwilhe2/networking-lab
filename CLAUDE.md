@@ -43,8 +43,8 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
   reported, and only labelled objects are ever removed.
 - **IPv4 and IPv6 are equal.** Loop over `Family::ALL`. A feature that works for one is half done.
 - **Images are Debian stable, never Alpine**, and are data: nothing else in the code names one.
-- **`ui_gtk` is not a default member**, because it needs GTK to build. Name it: `-p networking-lab-gtk`.
-  Only `window.rs` and `inspector.rs` need a display; keep it so.
+- **`ui_gtk` is not a default member**, because it needs GTK and VTE to build. Name it: `-p networking-lab-gtk`.
+  Only `window.rs`, `inspector.rs` and `drawer.rs` need a display; keep it so.
 
 ## Things that cost time
 

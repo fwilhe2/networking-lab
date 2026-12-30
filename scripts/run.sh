@@ -23,7 +23,7 @@ gtk) package=networking-lab-gtk ;;
     exit 2
     ;;
 esac
-if ! pkg-config --exists 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5'; then
+if ! pkg-config --exists 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5' 'vte-2.91-gtk4 >= 0.76'; then
     echo "$(basename "$0"): GTK's development packages are missing; scripts/install-deps.sh installs them" >&2
     exit 1
 fi

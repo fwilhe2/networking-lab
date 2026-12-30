@@ -3,6 +3,7 @@
 //! Networking Lab as a GNOME application. `doc/shells/gtk.md` says how it should feel.
 
 mod args;
+mod drawer;
 mod inspector;
 mod lab;
 mod menu;

@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-if pkg-config --exists 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5' 2>/dev/null; then
+if pkg-config --exists 'gtk4 >= 4.12' 'libadwaita-1 >= 1.5' 'vte-2.91-gtk4 >= 0.76' 2>/dev/null; then
     cargo clippy -p networking-lab-gtk --all-targets --locked -- -D warnings
     cargo test -p networking-lab-gtk --locked
 else

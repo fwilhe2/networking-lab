@@ -60,9 +60,9 @@ security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or
 
 ### The GNOME application
 
-It needs GTK 4.12 and libadwaita 1.5, with their development packages to build it:
-`scripts/install-deps.sh` installs them, or `gtk4-devel libadwaita-devel` on Fedora and
-`libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu.
+It needs GTK 4.12, libadwaita 1.5 and VTE 0.76, with their development packages to build it:
+`scripts/install-deps.sh` installs them, or `gtk4-devel libadwaita-devel vte291-gtk4-devel` on Fedora
+and `libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev` on Debian and Ubuntu.
 
 ```sh
 scripts/run.sh                          # build it and open a sample network

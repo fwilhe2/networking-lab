@@ -27,3 +27,4 @@ pangocairo.workspace = true
 cairo-rs.workspace = true
 async-channel.workspace = true
 glib-unix.workspace = true
+vte4.workspace = true

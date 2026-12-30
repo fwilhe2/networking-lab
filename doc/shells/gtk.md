@@ -51,6 +51,9 @@ Five promises, each of which can be checked:
   a pointer and with a screen reader. On a narrow window it slides over the canvas.
 - **The commands** are one line at the bottom with what the engine is doing now. Click it for all of
   them.
+- **The drawer** opens above that line, below the drawing, so the network stays in sight while you type.
+  It has a tab for the commands, one for each terminal and one for each log that is followed. Drag its
+  edge to size it.
 
 ## The gestures
 
@@ -63,8 +66,15 @@ Five promises, each of which can be checked:
 | arrange | drag; nodes snap into line with others and guides show it. Alt places freely |
 | rename, change, address | in the inspector, which applies on Enter |
 | look inside | double-click a running node for a terminal, or use its menu |
+| leave a terminal | `exit`, or Ctrl+Shift+L for the keyboard alone |
 
 A cable being pulled lights up everything it may land on, and nothing else.
+
+**A terminal keeps its keys.** While one has the keyboard, the window only listens to Control and Shift
+together: Ctrl+R searches bash's history and does not start the lab. Ctrl+Shift+C and V copy and paste.
+
+There is one terminal and one log per node, and asking again goes back to it. A terminal that is left
+closes. One that never worked stays and says why, and so does a log whose node stopped.
 
 ## How it looks
 
@@ -94,19 +104,20 @@ The shell adds no rule. What building it showed to be missing went below it:
 | `scene.rs` | the camera, what is under the pointer, snapping. No widget |
 | `paint.rs` | the drawing, with Pango on cairo. No display needed |
 | `inspector.rs` | the panel for a node, a link or the lab |
+| `drawer.rs` | the commands, terminals and logs below the drawing |
 | `lab.rs` | engine calls on worker threads, events and commands back on the main one |
 | `window.rs` | the window, its gestures and dialogs, the observer bridge |
 
 ## Steps
 
-1 to 3 are built, apart from what is listed under "Gaps".
+1 to 4 are built, apart from what is listed under "Gaps".
 
 1. **Draw.** Open, save, every gesture above, inspector, undo, problems.
 2. **Run.** Start, stop, live state, commands as they run, differences from the drawing and applying
    them, terminal, logs, files, inspect.
 3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
-4. **Settle in.** Packages and a Flatpak. The desktop file, the metainfo and the icon are in `ui_gtk/data`.
-5. **Terminal inside the window** (VTE), and logs that follow.
+4. **Look inside.** Terminals in the window (VTE), and logs that follow.
+5. **Settle in.** Packages and a Flatpak. The desktop file, the metainfo and the icon are in `ui_gtk/data`.
 
 ## Gaps
 

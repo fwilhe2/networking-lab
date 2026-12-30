@@ -19,8 +19,9 @@ use networking_lab_engine::{Reach, Seen, drift, render};
 
 use adw::prelude::*;
 
+use crate::drawer::{self, Drawer};
 use crate::inspector;
-use crate::lab::{News, Runner, open_terminal};
+use crate::lab::{News, Runner};
 use crate::menu::{self, CanvasKey, Own, Place, Verb};
 use crate::paint::{self, Cable, Look, Palette, Word};
 use crate::scene::{Camera, Guides, Scene, Target};
@@ -79,8 +80,7 @@ pub struct Ui {
     pub name_entry: RefCell<Option<adw::EntryRow>>,
     now: gtk::Label,
     spinner: gtk::Spinner,
-    log: gtk::TextView,
-    log_shown: gtk::Revealer,
+    drawer: Rc<Drawer>,
     toast: RefCell<Option<adw::Toast>>,
     /// The document an Undo in the toast is about. Undoing another would be a surprise.
     toast_about: RefCell<Option<String>>,
@@ -654,7 +654,11 @@ impl Ui {
         let n = node.clone();
         match verb {
             Command::Exec => {
-                open_terminal(&self.runner.ask(&plan.lab, move |l| l.exec_command(&n, &[], true)).await?)?;
+                let about = drawer::About { kind: drawer::Kind::Terminal, lab: plan.lab.clone(), node };
+                if !self.drawer.back_to(&about) {
+                    let argv = self.runner.ask(&plan.lab, move |l| l.exec_command(&n, &[], true)).await?;
+                    self.drawer.open(about, &argv);
+                }
             }
             Command::Inspect => {
                 let raw = self.runner.ask(&plan.lab, move |l| l.inspect_node(&n)).await?;
@@ -662,14 +666,11 @@ impl Ui {
                 self.show_text(&format!("What the Engine Knows About {node}"), &text);
             }
             Command::Logs => {
-                let argv = self.runner.ask(&plan.lab, move |l| l.logs_command(&n, false)).await?;
-                let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|a| a.as_ref()).collect();
-                let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE;
-                let run = gio::Subprocess::newv(&argv, flags).map_err(|e| e.to_string())?;
-                let (out, _) = run.communicate_future(None).await.map_err(|e| e.to_string())?;
-                let text = out.map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
-                let none = "It has written nothing.";
-                self.show_text(&format!("Logs of {node}"), if text.is_empty() { none } else { &text });
+                let about = drawer::About { kind: drawer::Kind::Logs, lab: plan.lab.clone(), node };
+                if !self.drawer.back_to(&about) {
+                    let argv = self.runner.ask(&plan.lab, move |l| l.logs_command(&n, true)).await?;
+                    self.drawer.open(about, &argv);
+                }
             }
             Command::Files => {
                 let files = plan.node(&node).map(|n| n.files.clone()).unwrap_or_default();
@@ -719,26 +720,14 @@ impl Ui {
         }
     }
 
-    fn show_last_line(&self) {
-        let buffer = self.log.buffer();
-        let end = buffer.create_mark(None, &buffer.end_iter(), false);
-        self.log.scroll_to_mark(&end, 0.0, true, 0.0, 1.0);
-        buffer.delete_mark(&end);
-    }
-
     fn heard(self: &Rc<Self>, news: News) {
-        let line = |text: &str| {
-            let buffer = self.log.buffer();
-            buffer.insert(&mut buffer.end_iter(), text);
-            self.show_last_line();
-        };
         match news {
             News::Runs(command) => self.now.set_text(&format!("$ {command}")),
             News::Ran(r) => {
-                line(&format!("$ {}\n", r.command));
+                self.drawer.print(&format!("$ {}\n", r.command));
                 if r.exit != Some(0) {
                     let how = r.exit.map_or("timed out".to_string(), |e| format!("exit status {e}"));
-                    line(&format!("{}\n{how}\n", r.stderr.trim_end()));
+                    self.drawer.print(&format!("{}\n{how}\n", r.stderr.trim_end()));
                 }
                 // A new container is worth showing before the last one is there.
                 if r.command.contains(" start ") || r.command.contains(" rm ") {
@@ -954,10 +943,7 @@ impl Ui {
             Command::Up => self.start(),
             Command::Down => self.spawn(ui.stop()),
             Command::Check => self.check(),
-            Command::Log => {
-                self.log_shown.set_reveal_child(!self.log_shown.reveals_child());
-                self.show_last_line();
-            }
+            Command::Log => self.drawer.toggle_commands(),
             Command::Build => {
                 let build = async move {
                     let build = |l: &networking_lab_engine::Lab| {
@@ -1085,27 +1071,14 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         .action_name(action(Verb::Lab(Command::Log)))
         .tooltip_text("Show All Commands (Ctrl+L)")
         .build();
-    let log = gtk::TextView::builder()
-        .editable(false)
-        .monospace(true)
-        .left_margin(12)
-        .right_margin(12)
-        .top_margin(8)
-        .bottom_margin(8)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .build();
-    let log_scroll = gtk::ScrolledWindow::builder().child(&log).min_content_height(190).build();
-    let log_shown = gtk::Revealer::builder()
-        .child(&log_scroll)
-        .transition_type(gtk::RevealerTransitionType::SlideUp)
-        .build();
 
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&overlay));
+    let of = application.clone();
+    let drawer = Drawer::new(&toasts, &area, move |typing| set_accels(&of, typing));
     let canvas = adw::ToolbarView::new();
     canvas.add_top_bar(&banner);
-    canvas.set_content(Some(&toasts));
-    canvas.add_bottom_bar(&log_shown);
+    canvas.set_content(Some(&drawer.paned));
     canvas.add_bottom_bar(&strip);
     canvas.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
     let side = adw::Bin::new();
@@ -1179,8 +1152,7 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         name_entry: RefCell::default(),
         now,
         spinner,
-        log,
-        log_shown,
+        drawer,
         toast: RefCell::default(),
         toast_about: RefCell::default(),
         camera: Cell::default(),
@@ -1226,14 +1198,22 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
     });
 }
 
+/// Gives the keys of a shell to the terminal while someone types in it.
+fn set_accels(application: &adw::Application, typing: bool) {
+    for verb in Verb::all() {
+        let accels = if typing { verb.accels_in_terminal() } else { verb.accels().to_vec() };
+        application.set_accels_for_action(&format!("win.{}", verb.id()), &accels);
+    }
+}
+
 fn wire_actions(ui: &Rc<Ui>, application: &adw::Application) {
     for verb in Verb::all() {
         let action = gio::SimpleAction::new(verb.id(), None);
         let handler = ui.clone();
         action.connect_activate(move |_, _| handler.run(verb));
         ui.window.add_action(&action);
-        application.set_accels_for_action(&format!("win.{}", verb.id()), verb.accels());
     }
+    set_accels(application, false);
     let shown = ui.clone();
     ui.banner.connect_button_clicked(move |_| {
         if shown.app.plan().is_ok() {

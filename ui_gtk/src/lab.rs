@@ -4,7 +4,6 @@
 //! thread; what it does meanwhile comes back over a channel the window drains.
 
 use std::cell::RefCell;
-use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 
 use libadwaita::gtk::gio;
@@ -93,41 +92,5 @@ impl Runner {
     /// Ends the process that reports events. It would outlive the window.
     pub fn stop(&self) {
         self.following.borrow_mut().take();
-    }
-}
-
-/// How to run a command in a terminal, best first: what the desktop is set to, then what is common.
-fn terminals(command: &[String]) -> Vec<Vec<OsString>> {
-    let with = |before: &[&str]| {
-        before.iter().map(|b| b.to_string()).chain(command.iter().cloned()).map(OsString::from).collect()
-    };
-    vec![
-        with(&["xdg-terminal-exec"]),
-        with(&["ptyxis", "--"]),
-        with(&["kgx", "--"]),
-        with(&["gnome-terminal", "--"]),
-        with(&["konsole", "-e"]),
-        with(&["xterm", "-e"]),
-    ]
-}
-
-pub fn open_terminal(command: &[String]) -> Result<(), String> {
-    let started = terminals(command).iter().any(|argv| {
-        let argv: Vec<&OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
-        gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE).is_ok()
-    });
-    if started { Ok(()) } else { Err("no terminal program found".to_string()) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_command_reaches_the_terminal_in_one_piece() {
-        let command = ["podman", "exec", "-it", "demo-r1", "vtysh"].map(String::from);
-        for argv in terminals(&command) {
-            assert!(argv.ends_with(&command.clone().map(OsString::from)));
-        }
     }
 }
