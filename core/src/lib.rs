@@ -7,13 +7,17 @@ pub mod caddy;
 pub mod command;
 pub mod edit;
 pub mod frr;
+pub mod journey;
 pub mod layout;
+pub mod packet;
 pub mod plan;
 pub mod topology;
 
 pub use app::{App, Observer, Session};
 pub use command::{Command, Menu};
 pub use edit::{Edit, LinkChange, NodeChange};
+pub use journey::{Frame, Journey, Traffic};
+pub use packet::{Layer, Packet};
 pub use plan::{
     Diagnostic, Level, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Via, default_image, plan,
 };
