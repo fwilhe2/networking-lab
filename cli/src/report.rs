@@ -130,7 +130,7 @@ pub fn log(records: &[Record]) -> String {
     let rows: Vec<_> = records
         .iter()
         .map(|r| {
-            let time = r.time.to_zoned(jiff::tz::TimeZone::system()).strftime("%F %T").to_string();
+            let time = r.time.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%F %T").to_string();
             let exit = r.exit.map_or("timed out".to_string(), |e| format!("exit {e}"));
             vec![time, exit, format!("{:.2}s", r.seconds), r.command.clone()]
         })
