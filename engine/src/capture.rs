@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use networking_lab_core::{Frame, PlanNode};
+use networking_lab_core::{Frame, Kind, PlanInterface, PlanNode};
 
 use crate::engine::EngineError;
 
@@ -59,17 +59,23 @@ impl Drop for Capture {
 /// What runs in a node. Every line it prints starts with the interface it is about. tcpdump ends
 /// where a cable is pulled, so it is started again until the cable is back.
 pub fn script(node: &PlanNode) -> String {
-    let names: Vec<&str> = node.interfaces.iter().map(|i| i.name.as_str()).collect();
+    // What a leg in a VLAN sees is on its cable too, with the tag.
+    let names = cables(node).map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ");
+    // A switch passes on what others sent, so only the kernel can say which way it went.
+    let ways = if node.kind == Kind::Switch { "in out" } else { "inout" };
     format!(
         "command -v tcpdump > /dev/null || {{ echo 'has no tcpdump' >&2; exit 1; }}
-for i in {}; do
-  echo \"$i address $(cat /sys/class/net/$i/address)\"
-  while :; do tcpdump -p -l -nn -tt -e -xx -s {KEPT} -i $i 2>&1; sleep 0.5; done | sed -u \"s/^/$i /\" &
-done
+for i in {names}; do for way in {ways}; do
+  echo \"$i:$way address $(cat /sys/class/net/$i/address)\"
+  while :; do tcpdump -p -l -nn -tt -e -xx -s {KEPT} -Q $way -i $i 2>&1; sleep 0.5; done | sed -u \"s/^/$i:$way /\" &
+done; done
 cat > /dev/null
-kill 0",
-        names.join(" ")
+kill 0"
     )
+}
+
+fn cables(node: &PlanNode) -> impl Iterator<Item = &PlanInterface> {
+    node.interfaces.iter().filter(|i| i.tag.is_none())
 }
 
 /// Starts looking into nodes, given with the command that runs [`script`] there, and returns
@@ -125,6 +131,7 @@ pub fn start(
 struct Interface {
     link: String,
     mac: [u8; 6],
+    sent: Option<bool>,
     listens: bool,
     /// When the frame being read came by, and how long it was.
     at: u64,
@@ -141,9 +148,15 @@ struct Reader {
 
 impl Reader {
     fn new(node: &PlanNode) -> Reader {
-        let interfaces = node.interfaces.iter().map(|i| {
-            let interface = Interface { link: i.link.clone(), ..Interface::default() };
-            (i.name.clone(), interface)
+        let ways: &[_] = match node.kind {
+            Kind::Switch => &[("in", Some(false)), ("out", Some(true))],
+            _ => &[("inout", None)],
+        };
+        let interfaces = cables(node).flat_map(|i| {
+            ways.iter().map(|(way, sent)| {
+                let interface = Interface { link: i.link.clone(), sent: *sent, ..Interface::default() };
+                (format!("{}:{way}", i.name), interface)
+            })
         });
         Reader { node: node.name.clone(), interfaces: interfaces.collect(), told: false }
     }
@@ -163,7 +176,7 @@ impl Reader {
                 *to = u8::from_str_radix(from, 16).ok()?;
             }
             let (node, link, mac) = (self.node.clone(), i.link.clone(), i.mac);
-            return Some(Frame { node, link, mac, at: 0, length: 0, bytes: Vec::new() });
+            return Some(Frame { node, link, mac, sent: i.sent, at: 0, length: 0, bytes: Vec::new() });
         } else if rest.starts_with("listening on ") || rest.ends_with("is not up") {
             // Nothing passes a pulled cable, so there is nothing to miss.
             i.listens = true;
@@ -177,6 +190,7 @@ impl Reader {
                     node: self.node.clone(),
                     link: i.link.clone(),
                     mac: i.mac,
+                    sent: i.sent,
                     at: i.at,
                     length: i.length,
                     bytes: std::mem::take(&mut i.bytes),
@@ -200,7 +214,10 @@ fn heading(line: &str) -> Option<(u64, usize)> {
     let at = seconds.parse::<u64>().ok()? * 1_000_000 + micros.parse::<u64>().ok()?;
     let length = rest.split_once("length ")?.1;
     let end = length.find(|c: char| !c.is_ascii_digit()).unwrap_or(length.len());
-    Some((at, length[..end].parse().ok()?))
+    // Of the older kind of frame it says the length that is written in it, which leaves out the
+    // header.
+    let header = if rest.contains(", 802.3, length ") { 14 } else { 0 };
+    Some((at, length[..end].parse::<usize>().ok()? + header))
 }
 
 #[cfg(test)]
@@ -217,14 +234,14 @@ mod tests {
         let mut r = Reader::new(demo().node("r1").unwrap());
         let mut feed = |text: &str| text.lines().filter_map(|l| r.line(l)).collect::<Vec<_>>();
         let got = feed(
-            "eth0 address 02:00:00:00:00:01\n\
-             eth1 address 02:00:00:00:00:02\n\
-             eth0 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\n\
-             eth0 1798633433.918422 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 18: x length 4\n\
-             eth0 \t0x0000:  0001 0203 0405 0607 0809 0a0b 0c0d 0e0f\n\
-             eth1 1798633433.000007 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 3: y\n\
-             eth1 \t0x0000:  ff00 01\n\
-             eth0 \t0x0010:  1011\n",
+            "eth0:inout address 02:00:00:00:00:01\n\
+             eth1:inout address 02:00:00:00:00:02\n\
+             eth0:inout tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\n\
+             eth0:inout 1798633433.918422 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 18: x length 4\n\
+             eth0:inout \t0x0000:  0001 0203 0405 0607 0809 0a0b 0c0d 0e0f\n\
+             eth1:inout 1798633433.000007 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 3: y\n\
+             eth1:inout \t0x0000:  ff00 01\n\
+             eth0:inout \t0x0010:  1011\n",
         );
         let (hello, got): (Vec<_>, Vec<_>) = got.into_iter().partition(|f| f.bytes.is_empty());
         assert_eq!(
@@ -244,16 +261,43 @@ mod tests {
     #[test]
     fn a_node_is_ready_once_all_its_interfaces_are() {
         let mut r = Reader::new(demo().node("r1").unwrap());
-        r.line("eth0 listening on eth0, link-type EN10MB (Ethernet), snapshot length 600 bytes");
+        r.line("eth0:inout listening on eth0, link-type EN10MB (Ethernet), snapshot length 600 bytes");
         assert!(!r.just_ready());
-        r.line("eth1 listening on eth1, link-type EN10MB (Ethernet), snapshot length 600 bytes");
+        r.line("eth1:inout listening on eth1, link-type EN10MB (Ethernet), snapshot length 600 bytes");
         assert!(r.just_ready());
         assert!(!r.just_ready());
         let mut unplugged = Reader::new(demo().node("pc1").unwrap());
-        unplugged.line("eth0 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode");
+        unplugged
+            .line("eth0:inout tcpdump: verbose output suppressed, use -v[v]... for full protocol decode");
         assert!(!unplugged.just_ready());
-        unplugged.line("eth0 tcpdump: eth0: That device is not up");
+        unplugged.line("eth0:inout tcpdump: eth0: That device is not up");
         assert!(unplugged.just_ready());
+    }
+
+    #[test]
+    fn a_switch_is_asked_which_way_a_frame_went_and_a_leg_is_not_asked_at_all() {
+        let p = plan(&include_str!("../../examples/vlans.toml").parse().unwrap());
+        assert!(script(p.node("r1").unwrap()).contains("for i in eth0; do for way in inout;"));
+        let sw2 = p.node("sw2").unwrap();
+        assert!(script(sw2).contains("for i in eth0 eth1 eth2 eth3; do for way in in out;"));
+        let mut r = Reader::new(sw2);
+        r.line("eth2:in listening on eth2");
+        assert_eq!(r.interfaces.values().filter(|i| i.listens).count(), 1);
+        for (way, sent) in [("in", false), ("out", true)] {
+            // Recorded. 38 is what the frame says itself, and it is 52 bytes long.
+            let recorded = "1798639068.541890 02:eb:ac:f5:d0:1d > 01:80:c2:00:00:00, 802.3, length 38: LLC, \
+                 dsap STP (0x42) Individual, ssap STP (0x42) Command, ctrl 0x03: STP 802.1d, length 35\n\
+                 \t0x0000:  0180 c200 0000 02eb acf5 d01d 0026 4242\n\
+                 \t0x0010:  0300 0000 0000 1000 0213 d9aa ab9a 0000\n\
+                 \t0x0020:  0000 1000 0213 d9aa ab9a 8002 0000 0600\n\
+                 \t0x0030:  0100 0400";
+            let frames: Vec<_> =
+                recorded.split('\n').filter_map(|l| r.line(&format!("eth2:{way} {l}"))).collect();
+            assert_eq!(frames.len(), 1);
+            assert_eq!((frames[0].link.as_str(), frames[0].sent), ("sw2-staff2", Some(sent)));
+            assert_eq!(frames[0].bytes.len(), 52);
+            assert_eq!(networking_lab_core::Packet::read(&frames[0].bytes).title, "STP I am the root");
+        }
     }
 
     /// Recorded in the ring: `ping -c1 srv` and `curl -4 http://srv/` on pc1.
@@ -264,7 +308,11 @@ mod tests {
         for part in include_str!("../tests/ring.capture").split("== ").skip(1) {
             let (node, lines) = part.split_once('\n').unwrap();
             let mut reader = Reader::new(ring.node(node).unwrap());
-            lines.lines().filter_map(|l| reader.line(l)).for_each(|f| assert!(traffic.add(f)));
+            lines
+                .lines()
+                .map(|l| l.split_once(' ').map_or(String::new(), |(i, rest)| format!("{i}:inout {rest}")))
+                .filter_map(|l| reader.line(&l))
+                .for_each(|f| assert!(traffic.add(f)));
         }
         let all = traffic.journeys(|_| false);
         let seen: Vec<String> =

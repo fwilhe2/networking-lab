@@ -1186,7 +1186,8 @@ mod tests {
         assert!(err.contains("cannot look into r1"), "{err}");
         let lines = |i: &str| {
             format!(
-                "{i} address 02:00:00:00:00:01\n{i} listening on {i}\n{i} 1.000002 x, length 3:\n{i} \t0x0000:  0102 03\n"
+                "{i}:inout address 02:00:00:00:00:01\n{i}:inout listening on {i}\n\
+                 {i}:inout 1.000002 x, length 3:\n{i}:inout \t0x0000:  0102 03\n"
             )
         };
         std::fs::write(dir.path().join("-i.exec"), lines("eth0") + &lines("eth1")).unwrap();

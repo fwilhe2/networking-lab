@@ -106,12 +106,13 @@ fn connection(on: &str, all: &[(usize, &Journey)]) -> Connection {
         says("QUIC", "Initial"),
         says("QUIC", "Retry"),
     ];
-    let stops = opens.stops();
-    let name = |stop: Option<&Option<&str>>| stop.copied().flatten().unwrap_or("outside").to_string();
+    let name = |stop: Option<&String>| stop.map_or("outside", |n| n).to_string();
+    // It was not for those that a switch sent it to in vain.
+    let got = opens.hops.iter().rev().find_map(|h| h.to.last());
     Connection {
         first,
-        client: name(stops.first()),
-        server: name(stops.last()),
+        client: name(opens.hops[0].from.as_ref()),
+        server: name(got),
         over: top.into_iter().chain(below).collect(),
         round_trips: trips.into_iter().filter(|t| *t).count(),
         packets: all.len(),
@@ -141,7 +142,7 @@ mod tests {
         let ip = [&ip[..], &[10, 0, 0, from.1, 10, 0, 0, to.1]].concat();
         let bytes = [&to.0[..], &from.0, &[8, 0], &ip, &head, data].concat();
         let node = if asks { "pc" } else { "srv" };
-        Frame { node: node.into(), link: "a".into(), mac: from.0, at, length: bytes.len(), bytes }
+        Frame { node: node.into(), link: "a".into(), mac: from.0, sent: None, at, length: bytes.len(), bytes }
     }
 
     fn found(frames: Vec<Frame>) -> Vec<Connection> {

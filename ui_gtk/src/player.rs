@@ -196,7 +196,7 @@ mod tests {
             let arp = [&[0, 1, 8, 0, 6, 4, 0, 1][..], &mac, &[10, 0, 0, 1], &[0; 6], &[10, 0, 0, *number]];
             let bytes = [&[0xff; 6][..], &mac, &kind, &arp.concat()].concat();
             let length = bytes.len();
-            t.add(Frame { node: "a".into(), link: "l".into(), mac, at: *at, length, bytes });
+            t.add(Frame { node: "a".into(), link: "l".into(), mac, sent: None, at: *at, length, bytes });
         }
         t.journeys(|_| false)
     }

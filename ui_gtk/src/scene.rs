@@ -338,6 +338,7 @@ mod tests {
             node: node.into(),
             link: "pc1-r1".into(),
             mac,
+            sent: None,
             at,
             length: bytes.len(),
             bytes: bytes.clone(),

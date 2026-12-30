@@ -181,10 +181,10 @@ pub fn journeys(journeys: &[Journey], start: u64, layers: bool) -> String {
                 let changes = l.fields.iter().filter_map(|f| Some((f, f.was.as_ref()?)));
                 let changes: Vec<_> =
                     changes.map(|(f, was)| format!("{} {}, was {was}", f.name, f.value)).collect();
-                if nth > 0 && changes.is_empty() {
+                if nth > 0 && changes.is_empty() && !l.added {
                     continue;
                 }
-                let text = if nth == 0 { l.summary.clone() } else { changes.join("; ") };
+                let text = if nth == 0 || l.added { l.summary.clone() } else { changes.join("; ") };
                 let name = format!("    {} {}", l.osi, OSI[usize::from(l.osi) - 1].0);
                 rows.push(vec![name, l.protocol.clone(), text]);
             }

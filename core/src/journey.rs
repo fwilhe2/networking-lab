@@ -27,6 +27,8 @@ pub struct Frame {
     pub link: String,
     /// The interface's own MAC address, which tells what leaves from what arrives.
     pub mac: [u8; 6],
+    /// Set on a switch, which passes on the frames of others: whether it left there.
+    pub sent: Option<bool>,
     /// Microseconds since 1970.
     pub at: u64,
     /// How long it was. `bytes` may be cut off.
@@ -36,12 +38,14 @@ pub struct Frame {
 
 impl Frame {
     fn leaves(&self) -> bool {
-        self.bytes.get(6..12) == Some(&self.mac)
+        self.sent.unwrap_or(self.bytes.get(6..12) == Some(&self.mac))
     }
 
     /// A switch that does not know a device yet sends its frames everywhere. Others drop them.
     fn is_for_me(&self) -> bool {
-        self.bytes.first().is_some_and(|b| b & 1 == 1) || self.bytes.get(..6) == Some(&self.mac)
+        self.sent.is_some()
+            || self.bytes.first().is_some_and(|b| b & 1 == 1)
+            || self.bytes.get(..6) == Some(&self.mac)
     }
 }
 
@@ -53,12 +57,24 @@ pub struct Hop {
     pub from: Option<String>,
     /// Those that got it.
     pub to: Vec<String>,
+    /// Those it was not for. A switch that does not know where someone is asks at every port.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
+    /// The hop that brought it to `from`, as an index. Several come after the same one where a
+    /// switch passed it on to more than one port.
+    pub after: Option<usize>,
     /// Microseconds since 1970.
     pub at: u64,
     pub length: usize,
     pub packet: Packet,
     #[serde(skip)]
     bytes: Vec<u8>,
+}
+
+impl Hop {
+    pub fn is_lost(&self) -> bool {
+        self.to.is_empty() && self.ignored.is_empty()
+    }
 }
 
 /// One packet from where it was made to where it ended.
@@ -71,30 +87,63 @@ pub struct Journey {
 }
 
 impl Journey {
-    /// The nodes it passed, with the last ones together. None is the outside.
-    pub fn stops(&self) -> Vec<Option<&str>> {
-        let last = self.hops.last().map(|h| h.to.iter().map(|n| Some(n.as_str())).collect::<Vec<_>>());
-        let from = self.hops.iter().map(|h| h.from.as_deref());
-        from.chain(last.unwrap_or_default()).collect()
-    }
-
-    /// `pc1 → r1 → srv`, for a list. It ends in ✗ when nobody got it.
+    /// `pc1 → r1 → srv`, for a list. Where a switch passed it on to several they are together. It
+    /// ends in ✗ when nobody got it.
     pub fn way(&self) -> String {
-        words(&self.hops)
+        let mut steps: Vec<Vec<&Hop>> = Vec::new();
+        let mut depth: Vec<usize> = Vec::new();
+        for hop in &self.hops {
+            let d = hop.after.map_or(0, |a| depth[a] + 1);
+            depth.push(d);
+            steps.resize_with(steps.len().max(d + 1), Vec::new);
+            steps[d].push(hop);
+        }
+        // Those that only threw it away say nothing about whether it arrived.
+        while steps.len() > 1
+            && steps.last().is_some_and(|s| s.iter().all(|h| h.to.is_empty() && !h.is_lost()))
+        {
+            steps.pop();
+        }
+        fn all<'h>(names: impl Iterator<Item = &'h String>) -> String {
+            let mut once: Vec<&str> = Vec::new();
+            for name in names.map(String::as_str) {
+                if !once.contains(&name) {
+                    once.push(name);
+                }
+            }
+            if once.is_empty() { "✗".into() } else { once.join(", ") }
+        }
+        let first = self.hops.first().and_then(|h| h.from.clone());
+        let mut out = vec![first.unwrap_or("outside".into())];
+        for (n, step) in steps.iter().enumerate() {
+            out.push(match (&step[..], steps.get(n + 1)) {
+                // Of several that got it, the one that passed it on.
+                ([_], Some(next)) => all(next.iter().filter_map(|h| h.from.as_ref())),
+                _ => all(step.iter().flat_map(|h| &h.to)),
+            });
+        }
+        out.join(" → ")
     }
 
     /// `pc1 → r1`, one hop of it.
     pub fn leg(&self, nth: usize) -> String {
-        words(self.hops.get(nth..=nth).unwrap_or_default())
+        let Some(hop) = self.hops.get(nth) else { return String::new() };
+        let to = match () {
+            _ if hop.is_lost() => "✗".into(),
+            _ if hop.to.is_empty() => format!("{} (not for them)", hop.ignored.join(", ")),
+            _ => hop.to.join(", "),
+        };
+        format!("{} → {to}", hop.from.as_deref().unwrap_or("outside"))
     }
-}
 
-fn words(hops: &[Hop]) -> String {
-    let mut out: Vec<String> = hops.iter().map(|h| h.from.clone().unwrap_or("outside".into())).collect();
-    if let Some(last) = hops.last() {
-        out.push(if last.to.is_empty() { "✗".into() } else { last.to.join(", ") });
+    /// Those that left the same node at the same time, this one included.
+    pub fn beside(&self, nth: usize) -> impl Iterator<Item = &Hop> {
+        let me = &self.hops[nth];
+        let same = move |n: usize, h: &Hop| {
+            n == nth || me.after.is_some() && h.after == me.after && h.from == me.from
+        };
+        self.hops.iter().enumerate().filter(move |(n, h)| same(*n, h)).map(|(_, h)| h)
     }
-    out.join(" → ")
 }
 
 /// What was seen since someone started to look.
@@ -134,7 +183,6 @@ impl Traffic {
     /// link that leads nowhere it is housekeeping.
     pub fn journeys(&self, outside: impl Fn(&str) -> bool) -> Vec<Journey> {
         let mut frames: Vec<&Frame> = self.frames.iter().collect();
-        frames.retain(|f| f.leaves() || f.is_for_me());
         frames.sort_by_key(|f| (f.at, !f.leaves()));
         let mut out: Vec<Journey> = Vec::new();
         for moment in frames.chunk_by(|a, b| a.at == b.at) {
@@ -158,6 +206,10 @@ impl Traffic {
 
     /// Adds a frame to the journey it belongs to. Whether it did: only `anew` may start one.
     fn follow(&self, out: &mut Vec<Journey>, f: &Frame, outside: &impl Fn(&str) -> bool, anew: bool) -> bool {
+        if !f.leaves() && !f.is_for_me() {
+            ignore(out, f);
+            return true;
+        }
         if !f.leaves() {
             return arrive(out, f, outside(&f.link), anew);
         }
@@ -180,7 +232,17 @@ fn first(frames: &[&Frame]) -> usize {
 
 fn hop(f: &Frame, from: Option<String>, to: Vec<String>) -> Hop {
     let packet = Packet::read(&f.bytes);
-    Hop { link: f.link.clone(), from, to, at: f.at, length: f.length, packet, bytes: f.bytes.clone() }
+    Hop {
+        link: f.link.clone(),
+        from,
+        to,
+        ignored: Vec::new(),
+        after: None,
+        at: f.at,
+        length: f.length,
+        packet,
+        bytes: f.bytes.clone(),
+    }
 }
 
 fn start(out: &mut Vec<Journey>, hop: Hop) {
@@ -194,16 +256,22 @@ fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool, anew:
     let to = if away { vec!["outside".to_string()] } else { Vec::new() };
     let mut next = hop(f, Some(f.node.clone()), to);
     next.packet.housekeeping |= stranger && !outside;
-    let goes_on = |j: &&mut Journey| {
-        let last = j.hops.last().expect("a journey has a hop");
-        last.to.contains(&f.node)
-            && f.at - last.at < SAME
-            && !last.packet.identity.is_empty()
-            && last.packet.identity == next.packet.identity
+    // The hop that brought it here. A switch passes on more than one copy, but one to a port.
+    let brought = |j: &Journey| {
+        let at = j.hops.iter().rposition(|h| {
+            h.to.contains(&f.node)
+                && f.at.saturating_sub(h.at) < SAME
+                && !h.packet.identity.is_empty()
+                && h.packet.identity == next.packet.identity
+        })?;
+        let went = |h: &Hop| h.after == Some(at) && (h.link == f.link || f.sent.is_none());
+        (!j.hops.iter().any(went)).then_some(at)
     };
-    match out.iter_mut().rev().take_while(|j| f.at.saturating_sub(j.hops[0].at) < 2 * SAME).find(goes_on) {
-        Some(j) => {
-            compare(&j.hops.last().expect("a journey has a hop").packet, &mut next.packet);
+    let mut recent = out.iter_mut().rev().take_while(|j| f.at.saturating_sub(j.hops[0].at) < 2 * SAME);
+    match recent.find_map(|j| brought(j).map(|at| (j, at))) {
+        Some((j, at)) => {
+            compare(&j.hops[at].packet, &mut next.packet);
+            next.after = Some(at);
             j.hops.push(next);
             true
         }
@@ -212,6 +280,18 @@ fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool, anew:
             true
         }
         None => false,
+    }
+}
+
+/// It came by and was for someone else. Only what a switch of the lab sent is worth a word: the
+/// engine's bridge does so too, and is not part of the network.
+fn ignore(out: &mut [Journey], f: &Frame) {
+    let hops = out.iter_mut().rev().flat_map(|j| j.hops.iter_mut().rev());
+    let sent = hops
+        .take_while(|h| f.at.saturating_sub(h.at) < SAME)
+        .find(|h| h.link == f.link && h.bytes == f.bytes);
+    if let Some(h) = sent.filter(|h| h.after.is_some() && h.to.is_empty() && !h.ignored.contains(&f.node)) {
+        h.ignored.push(f.node.clone());
     }
 }
 
@@ -239,7 +319,11 @@ fn arrive(out: &mut Vec<Journey>, f: &Frame, outside: bool, anew: bool) -> bool 
 
 /// Notes what a node changed before it passed the packet on.
 fn compare(before: &Packet, now: &mut Packet) {
-    for (old, new) in before.layers.iter().zip(&mut now.layers) {
+    for new in &mut now.layers {
+        let Some(old) = before.layers.iter().find(|l| l.protocol == new.protocol) else {
+            new.added = true;
+            continue;
+        };
         for (was, is) in old.fields.iter().zip(&mut new.fields) {
             is.was = (was.name == is.name && was.value != is.value).then(|| was.value.clone());
         }
@@ -262,7 +346,8 @@ mod tests {
     }
 
     fn seen(node: &str, link: &str, mac: [u8; 6], at: u64, bytes: &[u8]) -> Frame {
-        Frame { node: node.into(), link: link.into(), mac, at, length: bytes.len(), bytes: bytes.to_vec() }
+        let (node, link, bytes) = (node.into(), link.into(), bytes.to_vec());
+        Frame { node, link, mac, sent: None, at, length: bytes.len(), bytes }
     }
 
     fn journeys(frames: Vec<Frame>) -> Vec<Journey> {
@@ -290,7 +375,6 @@ mod tests {
         let found = journeys([crossing(100, 1), crossing(200, 2)].concat());
         let ways: Vec<_> = found.iter().map(|j| j.way()).collect();
         assert_eq!(ways, ["pc1 → r1 → srv"; 2]);
-        assert_eq!(found[0].stops(), [Some("pc1"), Some("r1"), Some("srv")]);
         assert_eq!(found[0].title, "ICMP echo request");
     }
 
@@ -358,6 +442,62 @@ mod tests {
         }
         let ways: Vec<_> = journeys(frames).iter().map(|j| j.way()).collect();
         assert_eq!(ways, ["pc1 → srv", "pc1 → other, srv"]);
+    }
+
+    /// A frame at a port of a switch, which has nothing to do with its own MAC address.
+    fn port(node: &str, link: &str, sent: bool, at: u64, bytes: &[u8]) -> Frame {
+        Frame { sent: Some(sent), ..seen(node, link, [2, 0, 0, 0, 1, link.len() as u8], at, bytes) }
+    }
+
+    /// The same in a VLAN, as it is on a trunk.
+    fn tagged(bytes: &[u8], vlan: u8) -> Vec<u8> {
+        [&bytes[..12], &[0x81, 0, 0, vlan], &bytes[12..]].concat()
+    }
+
+    /// pc1 on sw1, which has two trunks to sw2, where srv is, and a port to other.
+    fn flood(bytes: &[u8]) -> Vec<Journey> {
+        let on = tagged(bytes, 10);
+        journeys(vec![
+            seen("pc1", "a", PC, 1, bytes),
+            port("sw1", "a", false, 2, bytes),
+            port("sw1", "up", true, 3, &on),
+            port("sw1", "up2", true, 3, &on),
+            port("sw1", "other", true, 3, bytes),
+            port("sw2", "up", false, 4, &on),
+            port("sw2", "up2", false, 4, &on),
+            seen("other", "other", [2, 0, 0, 0, 0, 9], 4, bytes),
+            port("sw2", "srv", true, 5, bytes),
+            seen("srv", "srv", SRV, 6, bytes),
+        ])
+    }
+
+    #[test]
+    fn a_broadcast_spreads_through_switches_and_is_one_journey() {
+        let found = flood(&ping(PC, [0xff; 6], 64, 1));
+        assert_eq!(found.iter().map(|j| j.way()).collect::<Vec<_>>(), ["pc1 → sw1 → sw2, other → srv"]);
+        assert_eq!(found[0].beside(1).count(), 3, "sw1 passes it on to three ports at once");
+        assert_eq!(found[0].beside(0).count(), 1);
+    }
+
+    #[test]
+    fn a_frame_for_someone_the_switch_does_not_know_goes_everywhere_and_is_ignored() {
+        let found = flood(&ping(PC, SRV, 64, 1));
+        assert_eq!(found.iter().map(|j| j.way()).collect::<Vec<_>>(), ["pc1 → sw1 → sw2 → srv"]);
+        let there = found[0].hops.iter().find(|h| h.link == "other").unwrap();
+        assert!(!there.is_lost() && there.to.is_empty() && there.ignored == ["other"]);
+    }
+
+    #[test]
+    fn a_tag_is_put_on_and_nothing_else_changes() {
+        let found = flood(&ping(PC, SRV, 64, 1));
+        let on: Vec<_> =
+            found[0].hops[1].packet.layers.iter().map(|l| (l.protocol.as_str(), l.added)).collect();
+        assert_eq!(on, [("Ethernet", false), ("802.1Q", true), ("IPv4", false), ("ICMP", false)]);
+        let srv = found[0].hops.iter().find(|h| h.link == "srv").unwrap();
+        assert!(srv.packet.layers.iter().all(|l| l.protocol != "802.1Q"));
+        let changed =
+            found[0].hops[1].packet.layers.iter().flat_map(|l| &l.fields).filter(|f| f.was.is_some());
+        assert_eq!(changed.map(|f| f.name).collect::<Vec<_>>(), ["Carries"]);
     }
 
     #[test]

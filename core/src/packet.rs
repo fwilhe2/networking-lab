@@ -41,6 +41,9 @@ pub struct Layer {
     /// One line that says what matters.
     pub summary: String,
     pub fields: Vec<Field>,
+    /// The node in between put it on: a VLAN tag.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -77,6 +80,19 @@ fn mac_at(b: &[u8], at: usize) -> Option<String> {
     Some(b.get(at..at + 6)?.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"))
 }
 
+/// What a frame carries. Below 0x0600 the number is a length, and the frame an older kind.
+fn ether_type(number: u16) -> String {
+    match number {
+        ..0x0600 => "802.2".into(),
+        0x0800 => "IPv4".into(),
+        0x0806 => "ARP".into(),
+        0x8100 => "802.1Q, a VLAN tag".into(),
+        0x86dd => "IPv6".into(),
+        0x88cc => "LLDP".into(),
+        k => format!("type {k:#06x}"),
+    }
+}
+
 fn protocol(number: u8) -> String {
     match number {
         0 => "Options".into(),
@@ -105,7 +121,7 @@ impl Packet {
 
     fn add(&mut self, osi: u8, protocol: &str, summary: String, fields: Vec<(&'static str, String)>) {
         let fields = fields.into_iter().map(|(name, value)| Field { name, value, was: None }).collect();
-        self.layers.push(Layer { osi, protocol: protocol.into(), summary, fields });
+        self.layers.push(Layer { osi, protocol: protocol.into(), summary, fields, added: false });
     }
 
     /// Something a person or a program of theirs set off.
@@ -116,13 +132,7 @@ impl Packet {
 
     fn ethernet(&mut self, b: &[u8]) -> Option<()> {
         let (to, from, kind) = (mac_at(b, 0)?, mac_at(b, 6)?, u16_at(b, 12)?);
-        let carries = match kind {
-            0x0800 => "IPv4".into(),
-            0x0806 => "ARP".into(),
-            0x86dd => "IPv6".into(),
-            0x88cc => "LLDP".into(),
-            k => format!("type {k:#06x}"),
-        };
+        let carries = ether_type(kind);
         let everyone = if b[0] & 1 == 0 {
             ""
         } else if b[..6] == [0xff; 6] {
@@ -134,7 +144,24 @@ impl Packet {
         let fields = vec![("From", from), ("To", format!("{to}{everyone}")), ("Carries", carries.clone())];
         self.add(2, "Ethernet", summary, fields);
         self.title = carries;
-        let rest = &b[14..];
+        let (mut kind, mut rest) = (kind, &b[14..]);
+        if kind == 0x8100 {
+            let (tag, inside) = (u16_at(rest, 0)?, u16_at(rest, 2)?);
+            let (vlan, priority) = (tag & 0x0fff, tag >> 13);
+            let carries = ether_type(inside);
+            let fields = vec![
+                ("VLAN", vlan.to_string()),
+                ("Priority", format!("{priority} of 7")),
+                ("Carries", carries.clone()),
+            ];
+            self.add(2, "802.1Q", format!("VLAN {vlan}"), fields);
+            self.title = carries;
+            (kind, rest) = (inside, &rest[4..]);
+        }
+        // Each switch writes a greeting of its own, and passes none on.
+        if kind < 0x0600 {
+            return self.spanning_tree(rest);
+        }
         self.identity = rest.to_vec();
         match kind {
             0x0800 => self.ipv4(rest),
@@ -142,6 +169,48 @@ impl Packet {
             0x86dd => self.ipv6(rest),
             _ => None,
         }
+    }
+
+    /// What switches tell each other so that no frame runs in a circle.
+    fn spanning_tree(&mut self, b: &[u8]) -> Option<()> {
+        if b.get(..3)? != [0x42, 0x42, 3] {
+            return None;
+        }
+        let b = &b[3..];
+        self.title = "STP".into();
+        if *b.get(3)? == 0x80 {
+            let says = "the network has changed";
+            self.add(2, "STP", says.into(), vec![("Says", says.into())]);
+            self.is_only("STP the network has changed");
+            return Some(());
+        }
+        let switch = |at| Some(format!("{} {}", u16_at(b, at)?, mac_at(b, at + 2)?));
+        let (root, cost, sender) = (switch(5)?, u32_at(b, 13)?, switch(17)?);
+        let changed = b.get(4)? & 1 != 0;
+        let mine = root == sender;
+        let summary = match mine {
+            true => format!("I am the root: {root}"),
+            false => format!("The root is {root}, {cost} away from me"),
+        };
+        let mut fields = vec![
+            ("Root", root.clone()),
+            ("Cost to the root", cost.to_string()),
+            ("Sender", sender),
+            ("Port", (u16_at(b, 25)? & 0x0fff).to_string()),
+            ("Forward delay", format!("{} s", b.get(33)?)),
+        ];
+        if changed {
+            fields.push(("Flag", "the network has changed".into()));
+        }
+        self.add(2, "STP", summary, fields);
+        self.is_only(if mine { "STP I am the root" } else { "STP I know the root" });
+        Some(())
+    }
+
+    /// Something nobody asked for.
+    fn is_only(&mut self, title: &str) {
+        self.title = title.into();
+        self.housekeeping = true;
     }
 
     fn arp(&mut self, b: &[u8]) -> Option<()> {
@@ -518,6 +587,33 @@ mod tests {
 
     fn show(p: &Packet) -> Vec<String> {
         p.layers.iter().map(|l| format!("{} {}: {}", l.osi, l.protocol, l.summary)).collect()
+    }
+
+    #[test]
+    fn a_tag_and_a_spanning_tree_message_are_read() {
+        let bytes = |hex: &str| -> Vec<u8> {
+            let hex: Vec<char> = hex.chars().filter(|c| !c.is_whitespace()).collect();
+            hex.chunks(2).map(|c| u8::from_str_radix(&c.iter().collect::<String>(), 16).unwrap()).collect()
+        };
+        // Like one recorded in the VLAN example, on a cable away from the root.
+        let hello = "0180c2000000 02ebacf5d01d 0026 424203 0000 00 00 01 1000 0213d9aaab9a 00000002 \
+                     8000 0213d9aaab9b 8002 0100 0600 0100 0400";
+        let p = Packet::read(&bytes(hello));
+        assert_eq!((p.title.as_str(), p.housekeeping), ("STP I know the root", true));
+        let stp = p.layers.last().unwrap();
+        assert_eq!(
+            (stp.osi, stp.summary.as_str()),
+            (2, "The root is 4096 02:13:d9:aa:ab:9a, 2 away from me")
+        );
+        assert!(stp.fields.iter().any(|f| f.name == "Flag"));
+        assert!(p.identity.is_empty(), "a switch does not pass it on");
+
+        let arp = "0001 0800 0604 0001 020000000001 0a5a0a02 000000000000 0a5a0a03";
+        let plain = Packet::read(&bytes(&format!("ffffffffffff 020000000001 0806 {arp}")));
+        let tagged = Packet::read(&bytes(&format!("ffffffffffff 020000000001 8100 600a 0806 {arp}")));
+        assert_eq!((&tagged.title, &tagged.identity), (&plain.title, &plain.identity));
+        assert_eq!(tagged.layers[1].summary, "VLAN 10");
+        assert_eq!(tagged.layers[1].fields[1].value, "3 of 7");
     }
 
     #[test]
