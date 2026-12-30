@@ -79,6 +79,8 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - That bridge also eats frames to 01:80:c2:00:00:02 and :0e: no LACP, and LLDP only with another agent type.
 - Docker insists on a subnet, so a cable to a switch gets a placeholder, which is flushed.
 - Linux answers ARP for any address it has, on any interface. Two routers that share one need a rule.
+- A container inherits network settings from its host, and may only read them. Fedora and Ubuntu differ, so
+  what a program needs is set with `--sysctl` when the node is made.
 - FRR's daemons exit without `SYS_ADMIN`.
 - `nft` syntax and the like are only checked by the real-engine tests. Run them after changing `render.rs`.
 

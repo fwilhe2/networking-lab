@@ -190,6 +190,11 @@ fn dhcp_client_command(node: &PlanNode) -> Vec<String> {
     daemon_command("dhcpcd", &format!("dhcpcd -q -b{only} {}", names.join(" ")))
 }
 
+/// The setting that lets an interface keep its other addresses when it loses the first.
+fn promote(interface: &str) -> String {
+    format!("net.ipv4.conf.{interface}.promote_secondaries=1")
+}
+
 /// The bridge in a switch, which its ports belong to.
 pub const BRIDGE: &str = "br0";
 
@@ -446,6 +451,12 @@ impl Renderer<'_> {
             args.extend(strings(&["--sysctl", "net.ipv6.conf.all.forwarding=1"]));
         }
 
+        // dhcpcd wants this on each interface, and cannot set it: a container may only read it.
+        let client = node.dhcp == Some(Dhcp::Client);
+        if client {
+            args.extend(["--sysctl".into(), promote("default")]);
+        }
+
         let mut configure: Vec<(Vec<String>, String)> = Vec::new();
         if node.kind == Kind::Switch {
             configure
@@ -458,11 +469,10 @@ impl Renderer<'_> {
                 let add = [strings(&add), vec![tag.to_string()]].concat();
                 configure.push((add, format!("a leg in VLAN {tag}")));
                 configure.push((strings(&["ip", "link", "set", &i.name, "up"]), format!("{} is on", i.name)));
-                let given = node.dhcp == Some(Dhcp::Client);
                 configure.extend(
                     i.addresses
                         .iter()
-                        .filter(|_| !given)
+                        .filter(|_| !client)
                         .map(|a| (address_command("replace", *a, &i.name), format!("{} is {a}", i.name))),
                 );
                 continue;
@@ -471,6 +481,15 @@ impl Renderer<'_> {
             let net = plan.networks.iter().find(|n| n.name == i.link).expect("links become networks");
             let (addresses, after) = self.interface(node, net, i);
             args.extend(["--network".into(), self.attachment(&node.name, &i.link, &i.name, &addresses)]);
+            if client && self.flavor == Flavor::Podman {
+                args.extend(["--sysctl".into(), promote(&i.name)]);
+            } else if client {
+                // Docker takes it only here.
+                let option = "driver-opt=com.docker.network.endpoint.sysctls=";
+                let to = args.last_mut().expect("just added");
+                *to =
+                    to.replacen(",mac-address=", &format!(",{option}{},mac-address=", promote("IFNAME")), 1);
+            }
             configure.extend(after);
         }
         if node.kind == Kind::Switch {
@@ -895,6 +914,15 @@ mod tests {
                 !l.iter()
                     .any(|l| l.contains("exec t-a") && (l.contains("addr replace") || l.contains("route")))
             );
+            // dhcpcd wants it, cannot set it in a container, and finds it set only on some systems.
+            let made = line(&l, &["create --name t-a"]);
+            assert!(made.contains("--sysctl net.ipv4.conf.default.promote_secondaries=1"), "{made}");
+            let own = match flavor {
+                Flavor::Podman => "--sysctl net.ipv4.conf.eth0.promote_secondaries=1",
+                _ => "endpoint.sysctls=net.ipv4.conf.IFNAME.promote_secondaries=1,",
+            };
+            assert!(made.contains(own), "{made}");
+            assert!(!line(&l, &["create --name t-r"]).contains("promote"));
             line(&l, &["exec t-r", "/etc/hosts", "pkill -HUP -x dnsmasq"]);
             // What a person wants done comes when everything else is.
             assert_eq!(at("ip link add x type dummy"), at("exec t-r sh -c others=") + 1);
