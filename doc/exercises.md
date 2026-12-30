@@ -281,60 +281,80 @@ networking-lab check my.toml --wait 40
 
 ### 12. Refused, or silent?
 
-Start a server on srv that says hello, and ask for it:
+srv runs a web server on port 80. Ask it for its page, and then knock where nobody listens. After that start a
+second server on srv that says hello, and knock there too:
 
 ```sh
-networking-lab exec my.toml srv bash -c 'setsid nc -lk 8080 <<< hello > /dev/null 2>&1 &'
-networking-lab exec my.toml srv ss -tln
-networking-lab exec my.toml pc1 nc -zv -w2 10.80.3.2 8080
+networking-lab exec my.toml pc1 curl -sS http://srv/
 networking-lab exec my.toml pc1 nc -zv -w2 10.80.3.2 81
+networking-lab exec my.toml srv bash -c 'setsid nc -lk 8080 <<< hello > /dev/null 2>&1 &'
+networking-lab exec my.toml pc1 nc -zv -w2 10.80.3.2 8080
 networking-lab exec my.toml pc1 nc -zv -w2 2001:db8:803::2 8080
-```
-
-**Check:** port 8080 is open, and port 81 is refused. Port 8080 is refused as well, over IPv6.
-
-**Why:** "refused" is good news. The packet arrived, and srv itself said that nobody listens there. The last
-line is the trap: `ss` shows the server on `0.0.0.0:8080`, which means IPv4 only. A server has to be told to
-listen on both, and many are not. `*:8081` is what you want to see. (On docker there is one more line, for
-`127.0.0.11`. That is docker's own name server.)
-
-```sh
-networking-lab exec my.toml srv bash -c 'setsid socat TCP6-LISTEN:8081,fork,reuseaddr SYSTEM:"echo hello" > /dev/null 2>&1 &'
 networking-lab exec my.toml srv ss -tln
-networking-lab exec my.toml pc1 nc -w1 10.80.3.2 8081
-networking-lab exec my.toml pc1 nc -w1 2001:db8:803::2 8081
 ```
+
+**Check:** port 81 is refused. Port 8080 is open, and over IPv6 it is refused.
+
+**Why:** "refused" is good news. The packet arrived, and srv itself said that nobody listens there. The second
+refusal is the trap: `ss` shows the new server on `0.0.0.0:8080`, which means IPv4 only. The web server is on
+`*:80`, which means both. A server has to be told so, and many are not. (On docker there is one more line, for
+`127.0.0.11`. That is docker's own name server.)
 
 ### 13. The firewall that forgot half
 
-Let r3 drop connections to srv, the way it is often written:
+Let r3 drop connections to the web server, the way it is often written:
 
 ```sh
-networking-lab exec my.toml r3 nft 'add table ip fw; add chain ip fw f { type filter hook forward priority 0; }; add rule ip fw f tcp dport 8081 drop'
-networking-lab exec my.toml pc1 nc -w1 -v 10.80.3.2 8081
-networking-lab exec my.toml pc1 nc -w1 -v 2001:db8:803::2 8081
+networking-lab exec my.toml r3 nft 'add table ip fw; add chain ip fw f { type filter hook forward priority 0; }; add rule ip fw f tcp dport 80 drop'
+networking-lab exec my.toml pc1 curl -4 -sS -m3 http://srv/
+networking-lab exec my.toml pc1 curl -6 -sS -m3 http://srv/
 networking-lab path my.toml pc1 srv
+networking-lab packets my.toml pc1 curl -4 -sS -m3 http://srv/
 networking-lab exec my.toml r3 nft delete table ip fw
 ```
 
-**Check:** IPv4 times out, IPv6 says hello, and `path` finds nothing wrong.
+**Check:** IPv4 times out, IPv6 gets the page, and `path` finds nothing wrong. `packets` shows where it ends:
+`TCP SYN` goes out again and again, and never leaves r3.
 
 **Why:** three lessons. A timeout, unlike "refused", smells of a firewall. `table ip` means IPv4 only, and
 the other door is open; `table inet` covers both. And a path is tested with other packets than your program
 sends, so **a good path does not prove that a connection works**.
 
-### 14. A name for it
+### 14. The name that leads nowhere
+
+Every node knows the others by name, from `/etc/hosts`. Give srv a wrong IPv6 address there, as if someone had
+renumbered it and forgotten the name:
 
 ```sh
-networking-lab exec my.toml pc1 ping -c1 srv
-networking-lab exec my.toml pc1 bash -c 'echo "10.80.3.2 srv" >> /etc/hosts; echo "2001:db8:803::2 srv" >> /etc/hosts'
+networking-lab exec my.toml pc1 bash -c 'sed "s/2001:db8:803::2 srv/2001:db8:803::99 srv/" /etc/hosts > /tmp/h; cat /tmp/h > /etc/hosts'
+networking-lab exec my.toml pc1 getent ahosts srv
+networking-lab exec my.toml pc1 ping -c1 -W5 srv
+networking-lab exec my.toml pc1 curl -sS http://srv/
+networking-lab packets my.toml pc1 curl -sS http://srv/
+networking-lab status my.toml
+networking-lab up my.toml
 networking-lab exec my.toml pc1 ping -c1 srv
 ```
 
-**Check:** first the name cannot be found, and then it works, over IPv6.
+**Check:** `ping` fails, while `curl` gets the page. `status` has noticed, and `up` puts the name right.
 
-**Why:** nothing was wrong with the network, only with the names. `ping 10.80.3.2` tells the two apart in
-one line. With both addresses known, IPv6 is tried first.
+**Why:** the network is fine and the name is not. `ping` takes the first address, which is the IPv6 one, and
+stays with it. `curl` starts with IPv6 too, and when nothing comes back within a fifth of a second it tries
+IPv4 as well. In `packets` you see both. Browsers do the same, which is why broken IPv6 so often shows as "a bit
+slow" and not as "broken".
+
+### 15. One packet, three cables
+
+```sh
+networking-lab packets my.toml --layers pc1 ping -4 -c1 srv
+```
+
+**Check:** which values differ from cable to cable, and which never do? What did r1 and r3 not touch at all?
+
+**Why:** the MAC addresses are only good for one cable, so every router writes new ones. The IP addresses are
+for the whole way and stay. The TTL goes down by one at each router, so that a packet cannot go round for ever.
+Everything above is none of a router's business. That is what the layers are: each has its own reach. In the
+window, press W and send it from there.
 
 ## Build your own
 
