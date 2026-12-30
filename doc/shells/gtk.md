@@ -29,9 +29,9 @@ Five promises, each of which can be checked:
 │ Open  ↶ ↷              demo                   [▶ Start]  ☰  ▯        │ header bar
 │                 Not running · podman                                 │
 ├───────────────────────────────────────────────────┬──────────────────┤
-│      ┌─────────────────────────────────────┐      │ r1               │
+│      ┌──────────────────────────────────────┐     │ r1               │
 │      │ Host Router Server │ Packets │ − ⤢ + │     │ Not running      │ floating tools
-│      └─────────────────────────────────────┘      │ ( Terminal )  ⋮  │
+│      └──────────────────────────────────────┘     │ ( Terminal )  ⋮  │
 │                                                   │                  │
 │    ┌──┐       10.0.1.0/24        ┌──┐             │ Name        r1   │
 │    │▭ │.2 ─────────────────── .1 │✛ │ ───         │ Kind    Router   │ inspector

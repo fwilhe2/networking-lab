@@ -6,8 +6,9 @@
   <name>Networking Lab</name>
   <summary>Draw a network and run it in containers</summary>
   <description>
-    <p>Pull cables between hosts and routers, press Start, and look inside. Each node is a container on
+    <p>Pull cables between hosts, routers and servers, press Start, and look inside. Each node is a container on
     podman or docker with the usual networking tools, and IPv4 and IPv6 are equal citizens.</p>
+    <p>Watch packets travel through the running network, and open each one layer by layer.</p>
     <p>Every command the container engine runs is shown as you would type it.</p>
   </description>
   <developer id="io.github.fwilhe2">
@@ -16,5 +17,15 @@
   <launchable type="desktop-id">io.github.fwilhe2.NetworkingLab.desktop</launchable>
   <url type="homepage">https://github.com/fwilhe2/networking-lab</url>
   <url type="bugtracker">https://github.com/fwilhe2/networking-lab/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/fwilhe2/networking-lab/main/doc/images/layers.png</image>
+      <caption>A packet on its way, and its layers</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/fwilhe2/networking-lab/main/doc/images/lost.png</image>
+      <caption>A ping into a pulled cable</caption>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
 </component>

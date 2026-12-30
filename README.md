@@ -1,7 +1,32 @@
-# Networking Lab
+<p align="center">
+  <img src="ui_gtk/data/io.github.fwilhe2.NetworkingLab.svg" width="128" alt="">
+</p>
 
-Draw a network of hosts, routers and servers, run it in containers, and look inside. IPv4 and IPv6 are equal
-citizens.
+<h1 align="center">Networking Lab</h1>
+
+<p align="center">
+  Draw a network of hosts, routers and servers, run it in containers, and watch packets travel through it.<br>
+  IPv4 and IPv6 are equal citizens.
+</p>
+
+![A page is fetched from a server: each packet crosses the drawing, with its OSI layers beside it](doc/images/packets.gif)
+
+Every packet above was captured in a running lab, and is only shown slower. The lab is real: containers
+with Debian's own tools, routers that speak OSPF, a web server at the end.
+
+- **Draw it.** Pull cables between nodes. Subnets, addresses and routes are filled in, for both IP versions.
+- **Run it** on podman or docker, with one button or one command. Rootless podman is enough.
+- **Look inside.** A terminal on every node: `ping`, `tcpdump`, `curl`, `nft`, and `vtysh` on routers.
+- **See the packets,** whatever sent them, layer by layer, and what each router changes on the way.
+- **Break it.** Pull a cable of the running lab, and watch the routers find another way, or see where a packet
+  is lost and why.
+
+| Each layer, and what a router changed | A ping from a terminal, into a pulled cable |
+|---|---|
+| ![The packet's seven layers. The TTL is 63 and was 64](doc/images/layers.png) | ![The ping stops on the last cable: nobody got it](doc/images/lost.png) |
+
+There is a window for GNOME and a command line, and both do the same things to the same labs. A network is
+a text file:
 
 ```toml
 name = "demo"
@@ -27,9 +52,10 @@ FROM \ TO  pc1  r1   pc2
 pc1             4 6  4 6
 r1         4 6       4 6
 pc2        4 6  4 6
+$ networking-lab packets examples/demo.toml pc1 ping -c1 pc2
+    0.000 ms  pc1 → r1 → pc2  ICMPv6 echo request
+    0.047 ms  pc2 → r1 → pc1  ICMPv6 echo reply
 ```
-
-There is a command line program and a window for GNOME. The rules live in a library that both use.
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
 
@@ -58,8 +84,9 @@ That puts `networking-lab` in `~/.cargo/bin`. To try it without installing, writ
 `cargo run -- COMMAND` instead of `networking-lab COMMAND`. `cargo uninstall networking-lab-cli` removes it.
 
 The first `up` downloads the images the nodes run. They are Debian stable with networking tools, and
-[FRR](https://frrouting.org) on routers and [Caddy](https://caddyserver.com) on servers, for amd64 and arm64. They are rebuilt every week for Debian's
-security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or `-base`, `-server`) gets the newest.
+[FRR](https://frrouting.org) on routers and [Caddy](https://caddyserver.com) on servers, for amd64 and arm64.
+They are rebuilt every week for Debian's security updates;
+`podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or `-base`, `-server`) gets the newest.
 `networking-lab build` builds them on your machine instead, which takes a few minutes, and labs then use those.
 
 ### The GNOME application
@@ -76,8 +103,8 @@ scripts/run.sh gtk examples/demo.toml   # or a file of your own
 `cargo install --locked --path ui_gtk` puts `networking-lab-gtk` in `~/.cargo/bin`, for
 `networking-lab-gtk FILE` from anywhere.
 
-Drag from the dot on a node to pull a cable, press Start, and double-click a node for a terminal. Both
-programs work on the same files and the same labs, at the same time.
+Drag from the dot on a node to pull a cable, press Start, and double-click a node for a terminal. Press W to
+watch packets. Both programs work on the same files and the same labs, at the same time.
 [`doc/shells/gtk.md`](doc/shells/gtk.md) has the rest.
 
 ## Your first lab

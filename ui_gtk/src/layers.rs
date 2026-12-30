@@ -176,9 +176,10 @@ impl Layer {
             row.add_css_class("property");
             row.set_subtitle_selectable(true);
             if let Some(was) = was {
+                let long = was.len() > 17;
                 let was =
                     gtk::Label::builder().label(format!("was {was}")).css_classes(["accent", "caption"]);
-                row.add_suffix(&was.wrap(true).max_width_chars(17).xalign(1.0).build());
+                row.add_suffix(&was.wrap(long).max_width_chars(17).xalign(1.0).build());
             }
             self.row.add_row(&row);
             self.fields.borrow_mut().push(row.upcast());

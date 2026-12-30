@@ -22,6 +22,7 @@ networking-lab-gtk /demo.toml --render-to /tmp/demo.png
 test -s /tmp/demo.png
 test -s /usr/share/applications/io.github.fwilhe2.NetworkingLab.desktop
 test -s /usr/share/icons/hicolor/scalable/apps/io.github.fwilhe2.NetworkingLab.svg
+test -s /usr/share/icons/hicolor/symbolic/apps/io.github.fwilhe2.NetworkingLab-symbolic.svg
 test -s /usr/share/metainfo/io.github.fwilhe2.NetworkingLab.metainfo.xml
 '
 log=$(mktemp -d)
