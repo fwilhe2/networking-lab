@@ -6,6 +6,7 @@ pub mod app;
 pub mod command;
 pub mod edit;
 pub mod frr;
+pub mod layout;
 pub mod plan;
 pub mod topology;
 

@@ -1,0 +1,113 @@
+# The GNOME shell
+
+`ui_gtk/`, binary `networking-lab-gtk`. GTK 4 and libadwaita, after the GNOME Human Interface
+Guidelines and the GTK shell of the [editor](https://github.com/fwilhe2/editor) template.
+
+## The idea
+
+**You pull cables, and a network comes alive.** The window is the drawing. Everything else stays out of
+the way until it has something to say, and then says it next to the thing it is about.
+
+Five promises, each of which can be checked:
+
+1. **A first network in under a minute, without reading anything.** Host, router, pull a cable between
+   them, Start. No dialog on that path, and no question that has a good default.
+2. **It teaches while you play.** Addresses appear the moment a cable lands. The engine's commands scroll
+   by as they run, exactly as you would type them. IPv4 and IPv6 are always side by side.
+3. **Nothing you do is scary.** Every edit is one undo step, and removing something offers Undo rather
+   than asking first. Only what cannot be undone asks: discarding a file, and removing a lab.
+4. **The picture never lies.** What a node is doing is the engine's own word under its name. A
+   difference between drawing and lab is shown, not smoothed over. No animation pretends to be traffic.
+5. **It feels physical.** Things move under the pointer at once, snap into line, and land softly. All
+   motion goes away when the system asks for reduced motion.
+
+## The window
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Open  ↶ ↷              demo              [▶ Start]   ☰  ▯            │ header bar
+│                 Not running · podman                                 │
+├───────────────────────────────────────────────────┬──────────────────┤
+│                                                   │ r1               │
+│    ┌──┐    10.0.1.0/24    ┌──┐                    │ Router           │
+│    │▭ │.2 ─────────────.1 │✛ │ ─────              │                  │
+│    └──┘   2001:db8:1::/64 └──┘                    │ Interfaces       │ inspector
+│    pc1                     r1                     │ eth0  10.0.1.1   │
+│                                                   │ eth1  10.0.2.1   │
+│             ┌───────────────────────┐             │                  │
+│             │ + Host  + Router  │ ⤢ │             │ Routes           │ floating tools
+│             └───────────────────────┘             │                  │
+├───────────────────────────────────────────────────┴──────────────────┤
+│ ✓ podman start demo-r1                                            ⌃  │ commands
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- **One primary action.** Start is the only coloured button. It turns into Stop when the lab runs, and
+  its tooltip gives the reason when it cannot be used.
+- **The canvas has no edges.** Drag or scroll the background to move around, pinch or Ctrl-scroll to
+  zoom at the pointer. Opening a file fits it to the window.
+- **The inspector follows the selection:** a node, a link, or with nothing selected the whole lab, with
+  its problems and a list of every node and link. The list is also how the drawing is reached without
+  a pointer and with a screen reader. On a narrow window it slides over the canvas.
+- **The commands** are one line at the bottom with what the engine is doing now. Click it for all of
+  them.
+
+## The gestures
+
+| To | Do |
+|---|---|
+| add a node | click Host or Router, or press H or R; it lands in free space |
+| connect | drag from the dot that appears on a node's edge to another node |
+| connect to something new | let go over empty space, and pick Host or Router there |
+| grow a cable into a switch | drop a node's cable on it |
+| arrange | drag; nodes snap into line with others and guides show it. Alt places freely |
+| rename, change, address | in the inspector, which applies on Enter |
+| look inside | double-click a running node for a terminal, or use its menu |
+
+A cable being pulled lights up everything it may land on, and nothing else.
+
+## How it looks
+
+- **Nodes are tiles with a drawing on them,** a screen for a host and four arrows for a router, told
+  apart by shape first and colour second. A tile is pale until its node runs, then it is filled. Starting
+  a lab lights it up, node by node, in the order the engine really does it.
+- **Cables carry their subnets in the middle** and each end's host part where it plugs in: `.1` above the
+  cable for IPv4, `::1` below it for IPv6. The parts that are the same are written once.
+- **A switch is a small box, and the outside is a cloud.** Neither is a node, so neither has a tile.
+- **Colours are libadwaita's,** in light and dark. Red is only for what is wrong.
+- **Text is the system font.** Commands and files are monospace.
+
+## Where things are decided
+
+The shell adds no rule. What building it showed to be missing went below it:
+
+- `core/src/layout.rs`: where nodes without a place are drawn, where a link's middle is, the next free
+  name and the next free spot. A file written by hand has no `[layout]`, and every shell should draw it
+  alike.
+- The first edit that changes the drawing writes down every place, in the same undo step. Otherwise
+  moving one node would make the others jump.
+
+| File | Holds |
+|---|---|
+| `args.rs` | `[FILE] [--render-to PNG] [--size WxH] [--dark]` |
+| `menu.rs` | how each `Command` is reached, and GNOME's accelerators, as data |
+| `scene.rs` | the camera, what is under the pointer, snapping. No widget |
+| `paint.rs` | the drawing, with Pango on cairo. No display needed |
+| `inspector.rs` | the panel for a node, a link or the lab |
+| `lab.rs` | engine calls on worker threads, events and commands back on the main one |
+| `window.rs` | the window, its gestures and dialogs, the observer bridge |
+
+## Steps
+
+1. **Draw.** Open, save, every gesture above, inspector, undo, problems.
+2. **Run.** Start, stop, live state, commands as they run, differences from the drawing and applying
+   them, terminal, logs, files, inspect.
+3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
+4. **Settle in.** Examples on the empty canvas, desktop file, icon, packages, Flatpak.
+5. **Terminal inside the window** (VTE), and logs that follow.
+
+## Verification
+
+`cargo test -p networking-lab-gtk` needs no display: every command can be reached, no accelerator is
+bound twice, the pointer hits what is drawn, and two renders are the same byte for byte. How it looks is
+checked by looking: `--render-to` for the canvas, and the window itself under Xvfb.
