@@ -40,6 +40,7 @@ and `Lab` (what runs) has a row here that names its command, or says why it has 
 - `Lab::path`: `networking-lab path FILE FROM TO`
 - `Lab::unplug`: `networking-lab unplug FILE LINK [NODE]`
 - `Lab::plug`: `networking-lab plug FILE LINK [NODE]`
+- `Lab::packets`: `networking-lab packets FILE [NODE COMMAND...]`
 - `Lab::watch`: `networking-lab watch LAB`
 - `Lab::inspect_node`: `networking-lab inspect LAB NODE`
 - `Lab::exec_command`: `networking-lab exec LAB NODE [COMMAND...]`

@@ -66,6 +66,7 @@ lab exec "$file" pc ping -c1 web
 lab exec "$file" pc curl -sS --retry 3 --retry-connrefused http://web/
 lab exec "$file" r1 vtysh -c "show ipv6 ospf6 neighbor"
 lab path "$file" pc web
+lab packets "$file" --layers pc curl -4sS http://web/
 
 # Pull the cable between the routers. Nothing gets across until it is back in.
 lab unplug "$file" r1-r2

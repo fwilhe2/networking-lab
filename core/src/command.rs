@@ -47,7 +47,7 @@ commands! {
     New        File "new"        "New"            "Start an empty topology";
     Undo       Edit "undo"       "Undo"           "Take back the last edit";
     Redo       Edit "redo"       "Redo"           "Repeat the edit just undone";
-    Add        Edit "add"        "Add Node"       "Add a host or a router";
+    Add        Edit "add"        "Add Node"       "Add a host, a router or a server";
     Remove     Edit "remove"     "Remove Node"    "Remove a node and its cables";
     Rename     Edit "rename"     "Rename Node"    "Give a node another name";
     Set        Edit "set"        "Node Settings"  "Change a node's image, routing, routes or files";
@@ -65,6 +65,7 @@ commands! {
     Check      Lab  "check"      "Check"          "Ping between all nodes over IPv4 and IPv6";
     Unplug     Lab  "unplug"     "Unplug"         "Pull a link's cables out of the running lab";
     Plug       Lab  "plug"       "Plug In"        "Put a link's cables back";
+    Packets    Lab  "packets"    "Watch Packets"  "Show packets travel through the lab, and their layers";
     Watch      Lab  "watch"      "Watch"          "Follow changes as they happen";
     Log        Lab  "log"        "Command Log"    "List the engine commands that were run";
     Build      Lab  "build"      "Build Images"   "Build the project's images";

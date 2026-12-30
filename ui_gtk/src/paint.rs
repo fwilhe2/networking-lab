@@ -10,6 +10,7 @@ use libadwaita::gtk::{cairo, pango};
 use networking_lab_core::{Family, Kind, Link, LinkKind, Position};
 use networking_lab_engine::{Path, Reach};
 
+use crate::player::Flying;
 use crate::scene::{Camera, Guides, PORT, SWITCH, Scene, TILE, Target, at, from_line, host_part, is_plain};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,6 +108,12 @@ impl Palette {
     }
 }
 
+impl Palette {
+    pub fn edge(&self) -> Rgb {
+        self.edge
+    }
+}
+
 impl Rgb {
     pub fn set(self, cr: &cairo::Context) {
         cr.set_source_rgb(self.0, self.1, self.2);
@@ -141,6 +148,8 @@ pub struct Look<'a> {
     pub reach: &'a [Reach],
     /// The ways to show, in place of the addresses.
     pub paths: &'a [Path],
+    /// The packet that is on its way.
+    pub packet: Option<Flying<'a>>,
     /// The ends that are pulled out: a link and a node.
     pub unplugged: Option<&'a BTreeSet<(String, String)>>,
     /// A node that has just landed, and how far it has grown.
@@ -180,6 +189,9 @@ pub fn paint(
     for path in look.paths {
         pen.path(scene, path);
     }
+    if let Some(flying) = look.packet {
+        pen.trail(scene, flying);
+    }
     for (link, hub) in scene.links() {
         pen.middle(scene, link, hub, look);
     }
@@ -199,7 +211,23 @@ pub fn paint(
             pen.ends(scene, link, hub);
         }
     }
+    if let Some(flying) = look.packet {
+        pen.packet(scene, flying);
+    }
     let _ = cr.restore();
+}
+
+/// The colour of an OSI layer, the same in the drawing and in the panel. White reads on all.
+pub fn layer(osi: u8) -> Rgb {
+    match osi {
+        1 => rgb(0x5e5c64),
+        2 => rgb(0xb5500b),
+        3 => rgb(0x1c71d8),
+        4 => rgb(0x1a7f5a),
+        5 => rgb(0x5e5c64),
+        6 => rgb(0x865e3c),
+        _ => rgb(0x9141ac),
+    }
 }
 
 /// How a thing is drawn while a cable is being pulled past it.
@@ -458,6 +486,51 @@ impl Pen<'_> {
             self.line((p.x - 3.5, p.y - 3.5), (p.x + 3.5, p.y + 3.5));
             self.line((p.x - 3.5, p.y + 3.5), (p.x + 3.5, p.y - 3.5));
             self.stroke(c.background, 1.0, 2.2);
+        }
+    }
+
+    /// The way the packet has come so far.
+    fn trail(&self, scene: &Scene, flying: Flying) {
+        let colour = self.colours.accent;
+        for hop in &flying.journey.hops[..=flying.hop] {
+            let Some((first, on)) = scene.hop(hop) else { continue };
+            for leg in std::iter::once(&first).chain(&on) {
+                self.line((leg.from.x, leg.from.y), (leg.to.x, leg.to.y));
+            }
+            self.stroke(colour, 0.55, 5.0);
+        }
+    }
+
+    /// The packet as what it is: the layers side by side as they are on the cable, the header of
+    /// the lowest first, and above them what it says.
+    fn packet(&self, scene: &Scene, flying: Flying) {
+        const HIGH: f64 = 20.0;
+        let c = self.colours;
+        let hop = &flying.journey.hops[flying.hop];
+        let title = &flying.journey.title;
+        let layers = &hop.packet.layers;
+        let widths: Vec<f64> =
+            layers.iter().map(|l| self.set_text(&l.protocol, 11.0, true).0 + 14.0).collect();
+        let wide: f64 = widths.iter().sum();
+        let lost = hop.to.is_empty() && flying.progress >= 0.5;
+        for p in scene.flight(hop, flying.progress) {
+            let _ = self.cr.save();
+            self.tile(p, wide / 2.0 + 3.0, HIGH / 2.0 + 3.0, 8.0);
+            self.fill(c.background, 1.0);
+            self.cr.new_path();
+            self.tile(p, wide / 2.0, HIGH / 2.0, 6.0);
+            self.cr.clip();
+            let mut x = p.x - wide / 2.0;
+            for (l, w) in layers.iter().zip(&widths) {
+                self.cr.rectangle(x, p.y - HIGH / 2.0, *w - 1.0, HIGH);
+                self.fill(layer(l.osi), 1.0);
+                self.cr.new_path();
+                self.text(at(x + w / 2.0 - 0.5, p.y), &l.protocol, 11.0, true, rgb(0xffffff), 1.0);
+                x += w;
+            }
+            let _ = self.cr.restore();
+            let said = if lost { format!("{title}: nobody got it") } else { title.clone() };
+            self.halo(at(p.x, p.y - HIGH - 4.0), &said, 12.5, true, if lost { c.bad } else { c.text }, 1.0);
         }
     }
 

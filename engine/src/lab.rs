@@ -18,10 +18,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
-use networking_lab_core::{Family, Kind, Plan, default_image};
+use networking_lab_core::{Family, Frame, Kind, Plan, PlanNode, default_image};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::capture::{self, Capture};
 use crate::engine::{Engine, EngineError, QUICK, SLOW};
 use crate::path::{Path, is_up, trace};
 use crate::render::{
@@ -234,7 +235,7 @@ impl Lab {
 
     /// One question for both, because each costs a new process in the node.
     fn look_inside(&self, container: &str) -> Option<(Vec<SeenInterface>, BTreeSet<String>)> {
-        let script = format!("ip -j addr; grep '{HOSTS_MARK}$' /etc/hosts");
+        let script = format!("ip -j addr; grep '{HOSTS_MARK}$' /etc/hosts || true");
         let out = self.engine.read(&strings(&["exec", container, "sh", "-c", &script])).ok()?;
         let mut answers = serde_json::Deserializer::from_str(&out.stdout).into_iter::<Vec<Value>>();
         let list = answers.next()?.ok()?;
@@ -562,6 +563,24 @@ impl Lab {
         Ok(Watch { child: Arc::new(Mutex::new(child)) })
     }
 
+    /// Sees every frame on every cable of the nodes that run, until it is dropped. Calls back
+    /// on other threads. Each frame comes twice, from where it leaves and from where it arrives.
+    pub fn packets(&self, plan: &Plan, tell: impl Fn(Frame) + Clone + Send + 'static) -> Result<Capture> {
+        let there = self.nodes(&self.selector(), false)?;
+        let runs = |c: &str| there.iter().any(|n| n.container == c && n.is_running());
+        let look = |n: &PlanNode| {
+            let container = container_name(&self.name, &n.name);
+            let mut command = Command::new(self.engine.program());
+            command.args(["exec", "-i", &container, "sh", "-c", &capture::script(n)]);
+            (!n.interfaces.is_empty() && runs(&container)).then(|| (n.clone(), command))
+        };
+        let nodes: Vec<_> = plan.nodes.iter().filter_map(look).collect();
+        if nodes.is_empty() {
+            return Err(EngineError(format!("no node of {} is running", self.name)));
+        }
+        capture::start(nodes, tell)
+    }
+
     fn container(&self, node: &str) -> Result<SeenNode> {
         let nodes = self.nodes(&self.selector(), false)?;
         nodes.into_iter().find(|n| n.name == node || n.container == node).ok_or_else(|| {
@@ -755,7 +774,7 @@ mod tests {
               "build "*) echo "$3" >> "$d/built" ;;
               "pull "*) [ ! -f "$d/nopull" ] && echo "$2" >> "$d/built" ;;
               "cp "*) cat "$2" >> "$d/copied" ;;
-              "exec "*) grep -qsx "$2" "$d/stopped" && { echo "not running" >&2; exit 255; }
+              "exec "*) grep -qsx -- "$2" "$d/stopped" && { echo "not running" >&2; exit 255; }
                 case "$3" in traceroute) cat "$d/$2.trace"; exit 0 ;; esac
                 cat "$d/$2.exec" 2>/dev/null; [ ! -f "$d/$2.fails" ] ;;
               "events "*) cat "$d/events"; sleep 20 ;;
@@ -1153,6 +1172,30 @@ mod tests {
         assert_eq!(receive.recv_timeout(Duration::from_secs(5)).unwrap().action, "start");
         drop(watch);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn packets_are_seen_in_the_nodes_that_run_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let l = lab(dir.path());
+        let err = l.packets(&demo(), |_| {}).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("cannot look into r1"), "{err}");
+        let lines = |i: &str| {
+            format!(
+                "{i} address 02:00:00:00:00:01\n{i} listening on {i}\n{i} 1.000002 x, length 3:\n{i} \t0x0000:  0102 03\n"
+            )
+        };
+        std::fs::write(dir.path().join("-i.exec"), lines("eth0") + &lines("eth1")).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let capture = l.packets(&demo(), move |f| send.send(f).unwrap()).unwrap();
+        let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        let frame = std::iter::repeat_with(next).find(|f| !f.bytes.is_empty()).unwrap();
+        assert_eq!((frame.node.as_str(), frame.link.as_str(), frame.at), ("r1", "pc1-r1", 1_000_002));
+        drop(capture);
+        put_r1(dir.path(), "exited", "x");
+        let err = l.packets(&demo(), |_| {}).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("no node of demo is running"), "{err}");
     }
 
     #[test]

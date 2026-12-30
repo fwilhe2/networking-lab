@@ -11,16 +11,18 @@ pub mod journey;
 pub mod layout;
 pub mod packet;
 pub mod plan;
+pub mod probe;
 pub mod topology;
 
 pub use app::{App, Observer, Session};
 pub use command::{Command, Menu};
 pub use edit::{Edit, LinkChange, NodeChange};
-pub use journey::{Frame, Journey, Traffic};
+pub use journey::{Frame, Hop, Journey, Traffic};
 pub use packet::{Layer, Packet};
 pub use plan::{
     Diagnostic, Level, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Via, default_image, plan,
 };
+pub use probe::Probe;
 pub use topology::{
     Family, Kind, Link, LinkKind, Member, Node, ParseError, Position, Route, Routing, Topology,
 };

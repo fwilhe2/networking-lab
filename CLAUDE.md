@@ -25,7 +25,7 @@ podman, add `-- --test-threads=2`: podman serialises its work, and four labs at 
 ## Architecture
 
 ```
-core/     topology, planning, edits, undo, FRR config    no I/O, knows no engine
+core/     topology, planning, edits, undo, FRR config, reading packets    no I/O, knows no engine
 engine/   plan → commands (render.rs, pure), running them, observing   no UI
 cli/      a shell
 ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
@@ -46,7 +46,7 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - **IPv4 and IPv6 are equal.** Loop over `Family::ALL`. A feature that works for one is half done.
 - **Images are Debian stable, never Alpine**, and are data: nothing else in the code names one.
 - **`ui_gtk` is not a default member**, because it needs GTK and VTE to build. Name it: `-p networking-lab-gtk`.
-  Only `window.rs`, `inspector.rs` and `drawer.rs` need a display; keep it so.
+  Only `window.rs`, `inspector.rs`, `drawer.rs`, `layers.rs` and the bars need a display; keep it so.
 
 ## Things that cost time
 
@@ -61,6 +61,8 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
   both; go through it.
 - Podman needs the real session bus. A window tested under `dbus-run-session` cannot start a lab.
 - A process that follows the engine outlives a window that does not stop it.
+- tcpdump refuses an interface that is down, and ends when it goes down. `engine/src/capture.rs` restarts it.
+- The engine's bridge is a party on every link, with a MAC address of its own. It asks for addresses too.
 - FRR's daemons exit without `SYS_ADMIN`.
 - `nft` syntax and the like are only checked by the real-engine tests. Run them after changing `render.rs`.
 

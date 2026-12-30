@@ -39,7 +39,7 @@ pub struct Runner {
 }
 
 /// Runs something slow without stopping the window.
-async fn away<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+pub async fn away<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     gio::spawn_blocking(f).await.map_err(|_| "an engine call panicked".to_string())
 }
 

@@ -17,7 +17,8 @@ Five promises, each of which can be checked:
 3. **Nothing you do is scary.** Every edit is one undo step, and removing something offers Undo rather
    than asking first. Only what cannot be undone asks: discarding a file, and removing a lab.
 4. **The picture never lies.** What a node is doing is the engine's own word under its name. A
-   difference between drawing and lab is shown, not smoothed over. No animation pretends to be traffic.
+   difference between drawing and lab is shown, not smoothed over. A packet that
+   moves was captured in the lab. It is only shown slower.
 5. **It feels physical.** Things move under the pointer at once, snap into line, and land softly. All
    motion goes away when the system asks for reduced motion.
 
@@ -29,7 +30,7 @@ Five promises, each of which can be checked:
 │                 Not running · podman                                 │
 ├───────────────────────────────────────────────────┬──────────────────┤
 │      ┌─────────────────────────────────────┐      │ r1               │
-│      │  Host   Router   Server  │  −  ⤢  +  │      │ Not running      │ floating tools
+│      │ Host Router Server │ Packets │ − ⤢ + │     │ Not running      │ floating tools
 │      └─────────────────────────────────────┘      │ ( Terminal )  ⋮  │
 │                                                   │                  │
 │    ┌──┐       10.0.1.0/24        ┌──┐             │ Name        r1   │
@@ -68,6 +69,8 @@ Five promises, each of which can be checked:
 | place a file in a node | the plus beside Files. A generated one becomes yours when you change it |
 | look inside | double-click a running node for a terminal, or use its menu |
 | see which way packets go | Show Path… in a node's menu, or press P, then click another node |
+| watch packets | Packets above the drawing, or press W. Send a ping or fetch a page from the bar, or type any command in a terminal |
+| go through them | Space plays and pauses, comma and full stop go one hop back and on, and a packet in the list is shown again |
 | break the network | Unplug in the menu of a cable or in its inspector, and Plug In to mend it |
 | leave a terminal | `exit`, or Ctrl+Shift+L for the keyboard alone |
 
@@ -90,6 +93,11 @@ closes. One that never worked stays and says why, and so does a log whose node s
 - **A path is one line for each IP version,** marked 4 and 6, on the cables the packets take. While one is
   shown the addresses step back. Where it ends there is a cross, and the bar below says why in words.
   It is asked again every three seconds, so a change made in a terminal moves the line too.
+- **A packet is drawn as what it is:** its headers side by side, `Ethernet`, `IPv4`, `TCP`, `HTTP`, in the
+  order they are on the cable. It leaves its way behind it. One that nobody got stays on the cable and says so.
+- **The panel shows the seven OSI layers** of the packet from the top, as books draw them, with the ones it
+  does not use in grey. Open one for its fields. Where a router changed something, the old value stands
+  beside the new one: the MAC addresses on every cable, the TTL at every router, and nothing above.
 - **An unplugged cable is dotted** and says so.
 - **Colours are libadwaita's,** in light and dark. Red is only for what is wrong.
 - **Text is the system font.** Commands and files are monospace.
@@ -111,6 +119,9 @@ The shell adds no rule. What building it showed to be missing went below it:
 | `scene.rs` | the camera, what is under the pointer, snapping. No widget |
 | `paint.rs` | the drawing, with Pango on cairo. No display needed |
 | `path_bar.rs` | the bar of a path: from where to where, and its lines in words |
+| `player.rs` | which packet is shown, and where on its way. No widget |
+| `packet_bar.rs` | the bar to send something, and the controls of the player |
+| `layers.rs` | the panel with the layers of a packet, and the list of packets |
 | `inspector.rs` | the panel for a node, a link or the lab |
 | `file_editor.rs` | the dialog for one file placed in a node |
 | `drawer.rs` | the commands, terminals and logs below the drawing |
@@ -127,7 +138,7 @@ The shell adds no rule. What building it showed to be missing went below it:
 3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
 4. **Look inside.** Terminals in the window (VTE), and logs that follow.
 5. **Settle in.** A Flatpak, and releases. CI builds packages for Debian, Ubuntu and Fedora from every push.
-6. **Show the state of the network.** Paths and unplugging are built. The other suggestions below are not.
+6. **Show the state of the network.** Paths, unplugging and packets are built. The other suggestions below are not.
 
 ## Showing the state of the network
 
@@ -143,7 +154,7 @@ own numbers. Addresses and Path are what there is today.
 |---|---|---|
 | 1. Routing | Do the routers know each other? Is a cable up? | `ip -j link`, `show ip ospf neighbor json`, `show ipv6 ospf neighbor json` |
 | 2. Path | Which way do packets go, and where do they stop? | `traceroute` for the way, `ip -j route get` for the reason |
-| 3. Traffic | Where is something going on? | `ip -j -s link`, twice, and the difference |
+| 3. Traffic | Where is something going on? | `ip -j -s link`, twice, and the difference. Single packets are built, with `tcpdump` in every node |
 | 4. What happened | What changed, in which order? | the differences between two answers of the above |
 
 Beside them, the inspector would list the routes a node really has, and where each comes from: written,
@@ -171,6 +182,8 @@ answers of Routing. Traffic last. With a third view, the switch at the top is wo
 - Unplug pulls every end of a link. Only one end, as with `networking-lab unplug FILE LINK NODE`, is for
   the command line.
 - A cable pulled in a terminal shows with the next change, or while a path is shown when that moves.
+- Packets are looked at up to 5000 frames, and then no more until the bar is opened again. Only the first
+  600 bytes of each are read, and only the protocols of these labs.
 - The drawing uses libadwaita's blue, not the accent colour of the system.
 - The window is at least 560 pixels wide.
 - Images are pulled and built without progress in the window. It shows which command runs.

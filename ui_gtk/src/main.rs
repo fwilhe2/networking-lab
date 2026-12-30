@@ -7,9 +7,12 @@ mod drawer;
 mod file_editor;
 mod inspector;
 mod lab;
+mod layers;
 mod menu;
+mod packet_bar;
 mod paint;
 mod path_bar;
+mod player;
 mod scene;
 mod window;
 

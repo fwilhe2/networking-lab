@@ -2,7 +2,8 @@
 
 //! What the command line prints. Values in, text out.
 
-use networking_lab_core::{Family, Level, Plan};
+use networking_lab_core::packet::OSI;
+use networking_lab_core::{Family, Journey, Level, Plan};
 use networking_lab_engine::{Drift, Foreign, Path, Reach, Record, Seen};
 
 /// Columns as wide as their widest cell.
@@ -146,6 +147,38 @@ pub fn paths(paths: &[Path]) -> String {
         out + &p.reason.as_ref().map_or(String::new(), |r| format!("  x  {r}\n"))
     };
     paths.iter().map(one).collect::<Vec<_>>().join("\n")
+}
+
+/// One line for each packet, and with `layers` what it said on each link. Times count from `start`.
+pub fn journeys(journeys: &[Journey], start: u64, layers: bool) -> String {
+    let ms = |at: u64| format!("{:.3} ms", at.saturating_sub(start) as f64 / 1000.0);
+    let line = |j: &Journey| vec![format!("{:>12}", ms(j.hops[0].at)), j.way(), j.title.clone()];
+    if !layers {
+        return table(&journeys.iter().map(line).collect::<Vec<_>>());
+    }
+    let mut out = String::new();
+    for j in journeys {
+        out += &format!("{}\n", line(j).join("  "));
+        for (nth, hop) in j.hops.iter().enumerate() {
+            out += &format!("  {} on {}, {} bytes\n", j.leg(nth), hop.link, hop.length);
+            // Said in full once, and then only what a node changed.
+            let mut rows = Vec::new();
+            for l in hop.packet.layers.iter().rev() {
+                let changes = l.fields.iter().filter_map(|f| Some((f, f.was.as_ref()?)));
+                let changes: Vec<_> =
+                    changes.map(|(f, was)| format!("{} {}, was {was}", f.name, f.value)).collect();
+                if nth > 0 && changes.is_empty() {
+                    continue;
+                }
+                let text = if nth == 0 { l.summary.clone() } else { changes.join("; ") };
+                let name = format!("    {} {}", l.osi, OSI[usize::from(l.osi) - 1].0);
+                rows.push(vec![name, l.protocol.clone(), text]);
+            }
+            out += &table(&rows);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 pub fn log(records: &[Record]) -> String {

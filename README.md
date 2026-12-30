@@ -103,6 +103,7 @@ networking-lab up my.toml
 networking-lab check my.toml           # does everyone reach everyone?
 networking-lab status my.toml
 networking-lab path my.toml pc1 pc2    # which way packets go, and why they stop if they do
+networking-lab packets my.toml --layers pc1 ping -c1 pc2   # the packets a command sends, layer by layer
 networking-lab exec my.toml pc1        # a shell on the host
 networking-lab exec my.toml r1         # vtysh, a Cisco-like command line, on the router
 ```
@@ -126,6 +127,7 @@ hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 | see what it means | `plan`, `files`, `render` |
 | run it | `up`, `status`, `check`, `watch`, `down`, `build` |
 | see which way packets go | `path` |
+| see the packets, and their layers | `packets` |
 | break it, and mend it | `unplug`, `plug` |
 | look inside | `exec`, `logs`, `inspect` |
 | see what was done | `log` |

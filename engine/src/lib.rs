@@ -2,11 +2,13 @@
 
 //! Runs a plan on a container engine and reports what is really there.
 
+pub mod capture;
 pub mod engine;
 pub mod lab;
 pub mod path;
 pub mod render;
 
+pub use capture::Capture;
 pub use engine::{CommandObserver, Engine, EngineError, Output, Record};
 pub use lab::{
     Drift, Event, Foreign, Lab, Reach, Seen, SeenInterface, SeenNetwork, SeenNode, Watch, drift, unplugged,

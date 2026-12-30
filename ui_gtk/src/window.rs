@@ -14,17 +14,22 @@ use std::time::Duration;
 
 use libadwaita as adw;
 use libadwaita::gtk::{self, gdk, gio, glib};
-use networking_lab_core::{App, Command, Edit, Kind, Level, Observer, Position, Topology, edit, layout};
+use networking_lab_core::{
+    App, Command, Edit, Frame, Kind, Level, Observer, Position, Topology, Traffic, edit, layout,
+};
 use networking_lab_engine::{self as engine, Reach, Seen, drift, render, unplugged};
 
 use adw::prelude::*;
 
 use crate::drawer::{self, Drawer};
 use crate::inspector;
-use crate::lab::{News, Runner};
+use crate::lab::{News, Runner, away};
+use crate::layers::Layers;
 use crate::menu::{self, CanvasKey, Own, Place, Verb};
+use crate::packet_bar::{Does, PacketBar};
 use crate::paint::{self, Cable, Look, Palette, Word};
 use crate::path_bar::PathBar;
+use crate::player::{Flying, Player};
 use crate::scene::{Camera, Guides, Scene, Target};
 
 pub const APP_ID: &str = "io.github.fwilhe2.NetworkingLab";
@@ -39,6 +44,10 @@ const PATIENCE: Duration = Duration::from_secs(45);
 /// How often a path that is shown is looked at again. A router answers this often without
 /// holding back.
 const AGAIN: Duration = Duration::from_secs(3);
+/// How long frames are gathered, so that a packet has arrived before it is shown to leave.
+const GATHER: Duration = Duration::from_millis(300);
+/// The key of the panel with the layers of a packet.
+const LAYERS: &str = "layers";
 
 const EXAMPLES: [(&str, &str); 6] = [
     ("Two hosts and a router", include_str!("../../examples/demo.toml")),
@@ -116,6 +125,15 @@ pub struct Ui {
     paths: RefCell<Vec<engine::Path>>,
     /// Counts the questions about a path, so that a late answer to an old one is dropped.
     path_asked: Cell<u64>,
+    packet_bar: PacketBar,
+    layers: Layers,
+    player: RefCell<Player>,
+    capture: RefCell<Option<engine::Capture>>,
+    /// The nodes that ran when the capture began.
+    captured: RefCell<BTreeSet<String>>,
+    /// Counts the captures, so that a late one is dropped.
+    watched: Cell<u64>,
+    ticking: Cell<bool>,
     busy: RefCell<Option<&'static str>>,
     /// Someone is asking the engine now, and whether to ask again after.
     looking: Cell<bool>,
@@ -178,6 +196,9 @@ impl Ui {
         if !self.path_bar.fits(&scene.topology) {
             self.end_path();
         }
+        if !self.packet_bar.fits(&scene.topology) {
+            self.end_packets();
+        }
         *self.scene.borrow_mut() = scene;
         self.refresh();
     }
@@ -239,6 +260,7 @@ impl Ui {
             (Command::Files, node_selected && errors.is_empty()),
             (Command::Exec, made.is_some_and(|n| n.is_running())),
             (Command::Path, made.is_some_and(|n| n.is_running()) && nodes > 1 && errors.is_empty()),
+            (Command::Packets, running > 0 && errors.is_empty()),
             (Command::Unplug, idle && plugs.contains(&true)),
             (Command::Plug, idle && plugs.contains(&false)),
             (Command::Logs, made.is_some()),
@@ -317,6 +339,13 @@ impl Ui {
     fn rebuild_side(self: &Rc<Self>) {
         let selected = self.selected.borrow().clone();
         let scene = self.scene.borrow();
+        if selected.is_none() && self.packet_bar.is_open() {
+            if self.side_key.replace(LAYERS.into()) != LAYERS {
+                self.side.set_child(Some(&self.layers.root));
+                self.layers.show(&self.player.borrow());
+            }
+            return;
+        }
         let key = inspector::key(&scene, selected.as_ref());
         if *self.side_key.borrow() == key {
             return;
@@ -326,7 +355,8 @@ impl Ui {
         let (panel, status) = inspector::build(self, &scene, selected.as_ref());
         // The same thing after an edit stays where it was being read, and typed in.
         let before = self.side.child().and_downcast::<gtk::ScrolledWindow>();
-        let before = before.filter(|_| *self.side_about.borrow() == selected);
+        let same = *self.side_about.borrow() == selected && *self.side_key.borrow() != LAYERS;
+        let before = before.filter(|_| same);
         let typed_in = before.as_ref().and_then(|b| inspector::place_of_focus(b.upcast_ref()));
         if let Some(at) = before.map(|b| b.vadjustment().value()).filter(|at| *at > 0.0) {
             let left = Cell::new(Some(at));
@@ -382,6 +412,10 @@ impl Ui {
         let reach = self.reach.borrow();
         let paths = self.paths.borrow();
         let unplugged = self.unplugged.borrow();
+        let player = self.player.borrow();
+        // Without motion a packet is on its cable, and then on the next.
+        let still = !adw::is_animations_enabled(&self.area);
+        let packet = player.flying().map(|f| if still { Flying { progress: 0.5, ..f } } else { f });
         let look = Look {
             selected: selected.as_ref(),
             hover: hover.as_ref(),
@@ -390,6 +424,7 @@ impl Ui {
             words: Some(&words),
             reach: &reach,
             paths: &paths,
+            packet,
             unplugged: Some(&unplugged),
             landed: landed.as_ref().map(|(n, t)| (n.as_str(), *t)),
             focused: self.area.has_focus(),
@@ -414,13 +449,21 @@ impl Ui {
         self.animation.replace(Some(animation));
     }
 
+    /// The view that shows everything, clear of the bar for packets.
+    fn fitted(&self) -> Camera {
+        let ((width, height), covered) = (self.size(), self.packet_bar.covers());
+        let mut camera = Camera::fit((width, height - covered), self.scene.borrow().bounds());
+        camera.pan(0.0, -covered / 2.0);
+        camera
+    }
+
     fn fit_now(&self) {
-        self.camera.set(Camera::fit(self.size(), self.scene.borrow().bounds()));
+        self.camera.set(self.fitted());
     }
 
     fn fit(self: &Rc<Self>) {
         self.fitting.set(true);
-        let (from, to) = (self.camera.get(), Camera::fit(self.size(), self.scene.borrow().bounds()));
+        let (from, to) = (self.camera.get(), self.fitted());
         self.animate(250, adw::Easing::EaseOutCubic, move |ui, t| ui.camera.set(from.between(to, t)));
     }
 
@@ -472,7 +515,7 @@ impl Ui {
         let (x, y) = self.camera.get().screen(size, place);
         let from = self.camera.get();
         let hidden = x < 60.0 || y < 110.0 || x > size.0 - 60.0 || y > size.1 - 70.0;
-        let to = if hidden { Camera::fit(size, self.scene.borrow().bounds()) } else { from };
+        let to = if hidden { self.fitted() } else { from };
         self.animate(320, adw::Easing::EaseOutBack, move |ui, t| {
             if hidden {
                 ui.camera.set(from.between(to, t));
@@ -607,6 +650,8 @@ impl Ui {
                 ui.unplugged.replace(seen.iter().flat_map(|s| unplugged(&ui.app.plan(), s)).collect());
                 if seen.as_ref().is_none_or(|s| s.is_empty()) {
                     ui.end_path();
+                    ui.end_packets();
+                    ui.rebuild_side();
                 }
                 if ui.seen.replace(seen.clone()) != seen {
                     // What answered before may not now.
@@ -614,6 +659,7 @@ impl Ui {
                 }
                 ui.looking.set(false);
                 ui.refresh();
+                ui.capture_again();
                 break;
             }
         });
@@ -733,6 +779,8 @@ impl Ui {
     /// Opens the bar for a path from the selected node. The next node clicked is where it goes.
     fn begin_path(self: &Rc<Self>) {
         let Some(Target::Node(from)) = self.selected.borrow().clone() else { return };
+        self.end_packets();
+        self.rebuild_side();
         let nodes: Vec<String> = self.scene.borrow().topology.nodes.keys().cloned().collect();
         self.path_bar.open(&nodes, &from);
         self.show_path();
@@ -781,6 +829,199 @@ impl Ui {
                     ui.area.queue_draw();
                 }
                 glib::timeout_future(AGAIN).await;
+            }
+        });
+    }
+
+    /// Opens the bar and the panel for packets, or closes them.
+    fn toggle_packets(self: &Rc<Self>) {
+        if self.packet_bar.is_open() {
+            self.end_packets();
+        } else {
+            self.end_path();
+            let from = match &*self.selected.borrow() {
+                Some(Target::Node(n)) => Some(n.clone()),
+                _ => None,
+            };
+            self.packet_bar.open(&self.scene.borrow().topology, from.as_deref());
+            self.selected.replace(None);
+            if !self.split.is_collapsed() {
+                self.split.set_show_sidebar(true);
+            }
+            self.capture();
+        }
+        if self.fitting.get() {
+            self.fit();
+        }
+        self.rebuild_side();
+        self.refresh();
+    }
+
+    fn end_packets(&self) {
+        self.watched.set(self.watched.get() + 1);
+        self.drop_capture();
+        self.player.borrow_mut().clear();
+        self.packet_bar.root.set_visible(false);
+        self.area.queue_draw();
+    }
+
+    fn drop_capture(&self) {
+        if let Some(capture) = self.capture.take() {
+            // It waits for processes to end.
+            gio::spawn_blocking(move || drop(capture));
+        }
+    }
+
+    fn running(&self) -> BTreeSet<String> {
+        let words = self.words.borrow();
+        words.iter().filter(|(_, w)| w.running).map(|(n, _)| n.clone()).collect()
+    }
+
+    /// Nodes that were started, or made again, are not looked into yet.
+    fn capture_again(self: &Rc<Self>) {
+        let broken = self.capture.borrow_mut().as_mut().is_some_and(|c| c.is_broken());
+        let changed = self.capture.borrow().is_some() && *self.captured.borrow() != self.running();
+        if self.packet_bar.is_open() && self.busy.borrow().is_none() && (broken || changed) {
+            self.capture();
+        }
+    }
+
+    /// Looks at every cable until the bar closes, and hands what it sees to the player.
+    fn capture(self: &Rc<Self>) {
+        let session = self.watched.get() + 1;
+        self.watched.set(session);
+        self.drop_capture();
+        self.captured.replace(self.running());
+        self.packet_bar.send.set_sensitive(false);
+        self.packet_bar.wait();
+        let (ui, plan) = (self.clone(), self.app.plan());
+        let (tell, heard) = async_channel::unbounded::<Frame>();
+        self.spawn(async move {
+            let of = plan.clone();
+            let start = move |l: &engine::Lab| {
+                l.packets(&of, move |f| {
+                    let _ = tell.send_blocking(f);
+                })
+            };
+            let capture = ui.runner.ask(&plan.lab, start).await;
+            if ui.watched.get() != session {
+                gio::spawn_blocking(move || drop(capture));
+                return;
+            }
+            match capture {
+                Ok(capture) => {
+                    ui.capture.replace(Some(capture));
+                }
+                Err(e) => {
+                    ui.toast(&e);
+                    ui.end_packets();
+                    return ui.rebuild_side();
+                }
+            }
+            ui.packet_bar.send.set_sensitive(true);
+            ui.show_packet();
+            let mut traffic = Traffic::default();
+            while let Ok(first) = heard.recv().await {
+                traffic.add(first);
+                glib::timeout_future(GATHER).await;
+                while let Ok(frame) = heard.try_recv() {
+                    traffic.add(frame);
+                }
+                let (all, of) = (traffic.clone(), plan.clone());
+                let outside = move |link: &str| of.networks.iter().any(|n| n.name == link && n.external);
+                let journeys = away(move || all.journeys(outside)).await;
+                if ui.watched.get() != session {
+                    return;
+                }
+                ui.player.borrow_mut().set(journeys.unwrap_or_default());
+                ui.show_packet();
+                ui.play();
+                if traffic.is_full() {
+                    ui.toast(&format!("Stopped looking after {} frames", traffic.len()));
+                    return ui.drop_capture();
+                }
+            }
+        });
+    }
+
+    /// Brings the bar, the panel and the drawing in line with the player.
+    fn show_packet(&self) {
+        let player = self.player.borrow();
+        self.packet_bar.show(&player);
+        if *self.side_key.borrow() == LAYERS {
+            self.layers.show(&player);
+        }
+        self.area.queue_draw();
+    }
+
+    /// Lets the player run, for as long as it has something to show.
+    fn play(self: &Rc<Self>) {
+        if !self.player.borrow().moves() || self.ticking.replace(true) {
+            return;
+        }
+        let (ui, last) = (self.clone(), Cell::new(None));
+        self.area.add_tick_callback(move |area, clock| {
+            let now = clock.frame_time();
+            // After a pause of the window it goes on where it was.
+            let seconds = last.replace(Some(now)).map_or(0.0, |l| (now - l) as f64 / 1e6).min(0.1);
+            let another = ui.player.borrow_mut().tick(seconds);
+            if another {
+                ui.show_packet();
+            }
+            area.queue_draw();
+            if ui.player.borrow().moves() {
+                return glib::ControlFlow::Continue;
+            }
+            ui.ticking.set(false);
+            ui.show_packet();
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn packets_do(self: &Rc<Self>, does: Does) {
+        match does {
+            Does::Send => return self.send(),
+            Does::Close => return self.toggle_packets(),
+            Does::Speed(speed) => self.player.borrow_mut().speed = speed,
+            Does::Back => self.player.borrow_mut().go(-1),
+            Does::On => self.player.borrow_mut().go(1),
+            Does::Toggle => self.player.borrow_mut().toggle(),
+        }
+        if !matches!(does, Does::Speed(_)) {
+            // The packet, not the node that was looked at.
+            self.select(None);
+        }
+        self.show_packet();
+        self.play();
+    }
+
+    /// Runs what the bar says in its node. The packets come by themselves.
+    fn send(self: &Rc<Self>) {
+        let (node, command) = match self.packet_bar.wants() {
+            Ok(wants) => wants,
+            Err(e) => return self.toast(&e),
+        };
+        self.select(None);
+        self.player.borrow_mut().catch_up();
+        self.show_packet();
+        let (ui, lab) = (self.clone(), self.app.topology().name);
+        self.spawn(async move {
+            let said = command.join(" ");
+            let argv = ui.runner.ask(&lab, move |l| l.exec_command(&node, &command, false)).await;
+            let argv = match argv {
+                Ok(argv) => argv,
+                Err(e) => return ui.toast(&e),
+            };
+            let line = argv.join(" ");
+            ui.now.set_text(&line);
+            ui.drawer.print(&format!("$ {line}\n"));
+            let run = move || std::process::Command::new(&argv[0]).args(&argv[1..]).output();
+            let Ok(Ok(out)) = away(run).await else { return ui.toast(&format!("{said} did not run")) };
+            let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+            ui.drawer.print(&text);
+            if !out.status.success() {
+                let why = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no answer");
+                ui.toast(&format!("{said}: {why}"));
             }
         });
     }
@@ -1099,6 +1340,7 @@ impl Ui {
                 }
             }),
             Command::Path => self.begin_path(),
+            Command::Packets => self.toggle_packets(),
             Command::Unplug => self.set_plugs(false),
             Command::Plug => self.set_plugs(true),
             Command::Rename => {
@@ -1196,6 +1438,12 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
 
     let path_bar = PathBar::new();
     overlay.add_overlay(&path_bar.root);
+    let packet_bar = PacketBar::new();
+    overlay.add_overlay(&packet_bar.root);
+    let (choose, chosen) = async_channel::unbounded();
+    let layers = Layers::new(move |journey| {
+        let _ = choose.try_send(journey);
+    });
 
     let banner = adw::Banner::new("");
     banner.set_use_markup(false);
@@ -1321,6 +1569,13 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         path_bar,
         paths: RefCell::default(),
         path_asked: Cell::default(),
+        packet_bar,
+        layers,
+        player: RefCell::default(),
+        capture: RefCell::default(),
+        captured: RefCell::default(),
+        watched: Cell::default(),
+        ticking: Cell::default(),
         busy: RefCell::default(),
         looking: Cell::default(),
         look_again: Cell::default(),
@@ -1335,6 +1590,7 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
     wire_drawing(&ui);
     let (asked, ended) = (ui.clone(), ui.clone());
     ui.path_bar.connect(move || asked.show_path(), move || ended.end_path());
+    wire_packets(&ui, chosen);
     wire_pointer(&ui);
     wire_keys(&ui);
     wire_news(&ui, heard);
@@ -1378,6 +1634,25 @@ fn wire_actions(ui: &Rc<Ui>, application: &adw::Application) {
     });
 }
 
+fn wire_packets(ui: &Rc<Ui>, chosen: async_channel::Receiver<usize>) {
+    let acts = ui.clone();
+    ui.packet_bar.connect(move |does| acts.packets_do(does));
+    let switched = ui.clone();
+    ui.layers.housekeeping.connect_active_notify(move |s| {
+        switched.player.borrow_mut().show_housekeeping(s.is_active());
+        switched.show_packet();
+        switched.play();
+    });
+    let shows = ui.clone();
+    ui.spawn(async move {
+        while let Ok(journey) = chosen.recv().await {
+            shows.player.borrow_mut().show(journey);
+            shows.show_packet();
+            shows.play();
+        }
+    });
+}
+
 fn wire_tools(ui: &Rc<Ui>, tools: &gtk::Box) {
     for kind in Kind::ALL {
         let label = kind.title();
@@ -1388,6 +1663,12 @@ fn wire_tools(ui: &Rc<Ui>, tools: &gtk::Box) {
         b.connect_clicked(move |_| ui.add(kind, None, None));
         tools.append(&b);
     }
+    tools.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    let content =
+        adw::ButtonContent::builder().icon_name("network-transmit-symbolic").label("Packets").build();
+    let packets = gtk::Button::builder().child(&content).tooltip_text("Watch Packets Travel (W)").build();
+    packets.set_action_name(Some(&format!("win.{}", Verb::Lab(Command::Packets).id())));
+    tools.append(&packets);
     tools.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     for (icon, own, tip) in [
         ("zoom-out-symbolic", Own::ZoomOut, "Zoom Out (Ctrl+−)"),
@@ -1413,7 +1694,8 @@ fn wire_drawing(ui: &Rc<Ui>) {
     let painter = ui.clone();
     ui.area.set_draw_func(move |_, cr, _, _| painter.draw(cr));
     let resized = ui.clone();
-    ui.area.connect_resize(move |_, _, _| {
+    ui.area.connect_resize(move |_, _, height| {
+        resized.packet_bar.fit_into(height);
         if resized.fitting.get() {
             resized.fit_now();
         }
@@ -1668,10 +1950,22 @@ fn wire_keys(ui: &Rc<Ui>) {
                 let id = Verb::Lab(Command::Path).id();
                 gio::prelude::ActionGroupExt::activate_action(&pressed.window, id, None);
             }
+            CanvasKey::Packets => {
+                let id = Verb::Lab(Command::Packets).id();
+                gio::prelude::ActionGroupExt::activate_action(&pressed.window, id, None);
+            }
+            CanvasKey::Play | CanvasKey::Step(_) if !pressed.packet_bar.is_open() => {
+                return glib::Propagation::Proceed;
+            }
+            CanvasKey::Play => pressed.packets_do(Does::Toggle),
+            CanvasKey::Step(by) => pressed.packets_do(if by < 0 { Does::Back } else { Does::On }),
             CanvasKey::Remove => pressed.remove_selected(),
             CanvasKey::Open => pressed.open_node(),
             CanvasKey::Cancel if pressed.cable.borrow().is_some() => pressed.drop_cable(),
             CanvasKey::Cancel if pressed.path_bar.root.is_visible() => pressed.end_path(),
+            CanvasKey::Cancel if pressed.selected.borrow().is_none() && pressed.packet_bar.is_open() => {
+                pressed.toggle_packets()
+            }
             CanvasKey::Cancel => pressed.select(None),
         }
         glib::Propagation::Stop
@@ -1715,6 +2009,7 @@ fn wire_close(ui: &Rc<Ui>) {
         let ended = ui.clone();
         glib_unix::unix_signal_add_local_once(signal, move || {
             ended.runner.stop();
+            drop(ended.capture.take());
             ended.window.application().expect("it is shown").quit();
         });
     }
@@ -1722,6 +2017,7 @@ fn wire_close(ui: &Rc<Ui>) {
     ui.window.connect_close_request(move |window| {
         if closing.closing.get() || !closing.app.is_dirty() {
             closing.runner.stop();
+            drop(closing.capture.take());
             return glib::Propagation::Proceed;
         }
         let (ui, window) = (closing.clone(), window.clone());

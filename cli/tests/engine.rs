@@ -176,6 +176,18 @@ fn ways(lab: &Lab, from: &str, to: &str) -> Vec<String> {
     paths.as_array().unwrap().iter().map(way).collect()
 }
 
+/// The senders on the way of each packet that a command sets off, and what the packet is.
+fn travels(lab: &Lab, command: &[&str]) -> Vec<String> {
+    let out = lab.ok(&[&["--format", "json", "packets", lab.path()], command].concat());
+    let journeys = out.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    journeys
+        .map(|j| {
+            let from = j["hops"].as_array().unwrap().iter().map(|h| h["from"].as_str().unwrap_or("outside"));
+            format!("{}: {}", from.collect::<Vec<_>>().join(" "), j["title"].as_str().unwrap())
+        })
+        .collect()
+}
+
 #[test]
 fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     let Some(engine) = engine() else { return };
@@ -193,9 +205,24 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     lab.ok(&["up", lab.path()]);
     lab.ok(&["check", lab.path(), "--wait", "40"]);
     settles("pc1", "srv", "r1 r3 srv");
+    for family in ["-4", "-6"] {
+        let seen = travels(&lab, &["pc1", "curl", family, "-sSm5", "http://srv/"]);
+        for want in [
+            "pc1 r1 r3: TCP SYN",
+            "srv r3 r1: TCP SYN ACK",
+            "pc1 r1 r3: HTTP GET /",
+            "srv r3 r1: HTTP 200 OK",
+        ] {
+            assert!(seen.iter().any(|s| s == want), "{want} is not in {seen:#?}");
+        }
+    }
+    let left = lab.exec("r1", &["pgrep", "tcpdump"]);
+    assert!(left.stdout.is_empty(), "tcpdump outlives the command that wanted it");
 
     lab.ok(&["unplug", lab.path(), "r1-r3"]);
     settles("pc1", "srv", "r1 r2 r3 srv");
+    let seen = travels(&lab, &["pc1", "ping", "-4", "-c1", "-W2", "srv"]);
+    assert!(seen.contains(&"pc1 r1 r2 r3: ICMP echo request".to_string()), "{seen:#?}");
     let status = lab.ok(&["status", lab.path()]);
     assert!(status.contains("r3: eth1 is unplugged from r1-r3"), "{status}");
     lab.ok(&["unplug", lab.path(), "pc1-r1", "pc1"]);

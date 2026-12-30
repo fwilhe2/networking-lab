@@ -5,6 +5,8 @@
 //! A frame is seen where it leaves and again where it arrives. All nodes share one clock, so
 //! the order is real. Nothing is filled in: a packet nobody saw arrive did not arrive.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::packet::Packet;
@@ -16,7 +18,8 @@ const SAME: u64 = 5_000_000;
 /// More than anyone looks at. Someone measuring speed would fill the memory.
 pub const MAX_FRAMES: usize = 5000;
 
-/// Bytes seen at one interface.
+/// Bytes seen at one interface. With no bytes it only introduces the interface, which may be
+/// silent, or unplugged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub node: String,
@@ -76,26 +79,37 @@ impl Journey {
 
     /// `pc1 → r1 → srv`, for a list. It ends in ✗ when nobody got it.
     pub fn way(&self) -> String {
-        let name = |n: Option<&str>| n.unwrap_or("outside").to_string();
-        let mut out: Vec<String> = self.hops.iter().map(|h| name(h.from.as_deref())).collect();
-        if let Some(last) = self.hops.last() {
-            out.push(if last.to.is_empty() { "✗".into() } else { last.to.join(", ") });
-        }
-        out.join(" → ")
+        words(&self.hops)
     }
+
+    /// `pc1 → r1`, one hop of it.
+    pub fn leg(&self, nth: usize) -> String {
+        words(self.hops.get(nth..=nth).unwrap_or_default())
+    }
+}
+
+fn words(hops: &[Hop]) -> String {
+    let mut out: Vec<String> = hops.iter().map(|h| h.from.clone().unwrap_or("outside".into())).collect();
+    if let Some(last) = hops.last() {
+        out.push(if last.to.is_empty() { "✗".into() } else { last.to.join(", ") });
+    }
+    out.join(" → ")
 }
 
 /// What was seen since someone started to look.
 #[derive(Clone, Debug, Default)]
 pub struct Traffic {
     frames: Vec<Frame>,
+    /// The addresses of the lab's own interfaces.
+    ours: BTreeSet<[u8; 6]>,
 }
 
 impl Traffic {
     /// Whether there was room for it.
     pub fn add(&mut self, frame: Frame) -> bool {
+        self.ours.insert(frame.mac);
         let room = !self.is_full();
-        if room {
+        if room && !frame.bytes.is_empty() {
             self.frames.push(frame);
         }
         room
@@ -113,8 +127,10 @@ impl Traffic {
         self.frames.is_empty()
     }
 
-    /// In the order they set out. `outside` says whether a link leads out of the lab, where
-    /// something can arrive that no one of us sees.
+    /// In the order they set out. `outside` says whether a link leads out of the lab.
+    ///
+    /// The engine's bridge is on every link too. What it says and hears is not a loss, and on a
+    /// link that leads nowhere it is housekeeping.
     pub fn journeys(&self, outside: impl Fn(&str) -> bool) -> Vec<Journey> {
         let mut frames: Vec<&Frame> = self.frames.iter().collect();
         // At the same moment, a frame leaves before it arrives.
@@ -122,9 +138,11 @@ impl Traffic {
         let mut out: Vec<Journey> = Vec::new();
         for f in frames {
             if f.leaves() {
-                leave(&mut out, f, outside(&f.link));
+                let to = <[u8; 6]>::try_from(&f.bytes[..6]).expect("it has a sender, which comes after");
+                let stranger = to[0] & 1 == 0 && !self.ours.contains(&to);
+                leave(&mut out, f, stranger, outside(&f.link));
             } else if f.is_for_me() {
-                arrive(&mut out, f);
+                arrive(&mut out, f, outside(&f.link));
             }
         }
         out
@@ -141,9 +159,12 @@ fn start(out: &mut Vec<Journey>, hop: Hop) {
     out.push(Journey { title, family, housekeeping, hops: vec![hop] });
 }
 
-fn leave(out: &mut Vec<Journey>, f: &Frame, outside: bool) {
-    let to = if outside { vec!["outside".to_string()] } else { Vec::new() };
+/// `stranger` when it is for none of us. On a link that leads out, a group is not only us.
+fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool) {
+    let away = stranger || outside && f.bytes[0] & 1 == 1;
+    let to = if away { vec!["outside".to_string()] } else { Vec::new() };
     let mut next = hop(f, Some(f.node.clone()), to);
+    next.packet.housekeeping |= stranger && !outside;
     let goes_on = |j: &&mut Journey| {
         let last = j.hops.last().expect("a journey has a hop");
         last.to.contains(&f.node)
@@ -160,7 +181,7 @@ fn leave(out: &mut Vec<Journey>, f: &Frame, outside: bool) {
     }
 }
 
-fn arrive(out: &mut Vec<Journey>, f: &Frame) {
+fn arrive(out: &mut Vec<Journey>, f: &Frame, outside: bool) {
     let hops = out.iter_mut().rev().flat_map(|j| j.hops.iter_mut().rev());
     let sent = hops.take_while(|h| f.at.saturating_sub(h.at) < SAME).find(|h| {
         h.link == f.link && h.bytes == f.bytes && !h.to.contains(&f.node) && h.from.as_ref() != Some(&f.node)
@@ -171,16 +192,19 @@ fn arrive(out: &mut Vec<Journey>, f: &Frame) {
             h.to.retain(|t| t != "outside");
             h.to.push(f.node.clone());
         }
-        None => start(out, hop(f, None, vec![f.node.clone()])),
+        None => {
+            let mut first = hop(f, None, vec![f.node.clone()]);
+            first.packet.housekeeping |= !outside;
+            start(out, first);
+        }
     }
 }
 
 /// Notes what a node changed before it passed the packet on.
 fn compare(before: &Packet, now: &mut Packet) {
     for (old, new) in before.layers.iter().zip(&mut now.layers) {
-        for field in new.fields.iter_mut().filter(|_| old.protocol == new.protocol) {
-            let was = old.fields.iter().find(|f| f.name == field.name).map(|f| f.value.clone());
-            field.was = was.filter(|w| *w != field.value);
+        for (was, is) in old.fields.iter().zip(&mut new.fields) {
+            is.was = (was.name == is.name && was.value != is.value).then(|| was.value.clone());
         }
     }
 }
@@ -206,7 +230,10 @@ mod tests {
 
     fn journeys(frames: Vec<Frame>) -> Vec<Journey> {
         let mut t = Traffic::default();
-        assert!(frames.into_iter().all(|f| t.add(f)));
+        for mac in [PC, R_LEFT, R_RIGHT, SRV] {
+            t.add(seen("", "", mac, 0, &[]));
+        }
+        assert!(t.is_empty() && frames.into_iter().all(|f| t.add(f)));
         t.journeys(|link| link == "out")
     }
 
@@ -283,10 +310,16 @@ mod tests {
 
     #[test]
     fn the_outside_is_not_a_loss() {
-        let out = ping(PC, R_LEFT, 64, 1);
-        let back = ping(R_LEFT, PC, 60, 2);
-        let found = journeys(vec![seen("pc1", "out", PC, 1, &out), seen("pc1", "out", PC, 5, &back)]);
-        assert_eq!(found.iter().map(|j| j.way()).collect::<Vec<_>>(), ["pc1 → outside", "outside → pc1"]);
+        const BRIDGE: [u8; 6] = [0x96, 0, 0, 0, 0, 1];
+        for (link, housekeeping) in [("out", false), ("a", true)] {
+            let out = ping(PC, BRIDGE, 64, 1);
+            let back = ping(BRIDGE, PC, 60, 2);
+            let found = journeys(vec![seen("pc1", link, PC, 1, &out), seen("pc1", link, PC, 5, &back)]);
+            assert_eq!(found.iter().map(|j| j.way()).collect::<Vec<_>>(), ["pc1 → outside", "outside → pc1"]);
+            assert!(found.iter().all(|j| j.housekeeping == housekeeping), "{link}");
+        }
+        let unplugged = journeys(vec![seen("r1", "out", R_LEFT, 1, &ping(R_LEFT, SRV, 64, 1))]);
+        assert_eq!(unplugged[0].way(), "r1 → ✗", "it is ours, and did not get it");
     }
 
     #[test]

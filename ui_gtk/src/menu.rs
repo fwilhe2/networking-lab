@@ -28,6 +28,7 @@ pub fn place(command: Command) -> Place {
         Command::New | Command::Plan | Command::Render | Command::Check | Command::Build => Primary,
         Command::Exec | Command::Logs | Command::Files | Command::Inspect => Node,
         Command::Path => Node,
+        Command::Packets => Button,
         Command::Unplug | Command::Plug => Link,
         Command::Rename | Command::Remove => Node,
         Command::Undo | Command::Redo | Command::Up | Command::Down | Command::Log => Button,
@@ -185,6 +186,12 @@ pub enum CanvasKey {
     Add(Kind),
     /// To another node.
     Path,
+    /// Watch packets, or stop.
+    Packets,
+    /// Play or pause them.
+    Play,
+    /// Hops on or back.
+    Step(isize),
     /// In steps of the grid.
     Nudge(f64, f64),
     Remove,
@@ -202,6 +209,10 @@ pub fn canvas_key(key: Key, mods: ModifierType) -> Option<CanvasKey> {
         Key::r | Key::R => CanvasKey::Add(Kind::Router),
         Key::s | Key::S => CanvasKey::Add(Kind::Server),
         Key::p | Key::P => CanvasKey::Path,
+        Key::w | Key::W => CanvasKey::Packets,
+        Key::space => CanvasKey::Play,
+        Key::comma => CanvasKey::Step(-1),
+        Key::period => CanvasKey::Step(1),
         Key::Left | Key::KP_Left => CanvasKey::Nudge(-step, 0.0),
         Key::Right | Key::KP_Right => CanvasKey::Nudge(step, 0.0),
         Key::Up | Key::KP_Up => CanvasKey::Nudge(0.0, -step),

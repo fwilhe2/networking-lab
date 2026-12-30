@@ -5,7 +5,7 @@
 use indexmap::IndexMap;
 use ipnet::IpNet;
 use networking_lab_core::layout::{self, GRID};
-use networking_lab_core::{App, Link, LinkKind, Plan, Position, Topology};
+use networking_lab_core::{App, Hop, Link, LinkKind, Plan, Position, Topology};
 use networking_lab_engine::Path;
 
 /// Half the side of a node's tile.
@@ -152,6 +152,29 @@ impl Scene {
             last.clone_from(node);
         }
         (legs, last)
+    }
+
+    /// The lines a hop follows: from the sender to the middle of the link, and on to each that
+    /// got it. What comes from outside or goes there does so by the cloud.
+    pub fn hop(&self, hop: &Hop) -> Option<(Leg, Vec<Leg>)> {
+        let (_, hub) = self.links().find(|(l, _)| l.name == hop.link)?;
+        let from = hop.from.as_ref().map_or(Some(hub), |n| self.places.get(n).copied())?;
+        let on = hop.to.iter().filter_map(|n| self.places.get(n));
+        let on = on.map(|to| Leg { from: hub, to: *to, known: true }).collect();
+        Some((Leg { from, to: hub, known: true }, on))
+    }
+
+    /// Where its packet is on the way from 0 to 1. More than one, if a switch gave it to many.
+    pub fn flight(&self, hop: &Hop, progress: f64) -> Vec<Position> {
+        let Some((first, on)) = self.hop(hop) else { return Vec::new() };
+        let along =
+            |l: &Leg, t: f64| at(l.from.x + (l.to.x - l.from.x) * t, l.from.y + (l.to.y - l.from.y) * t);
+        // It starts and ends at the edge of a node, and not behind it.
+        let t = 0.12 + progress.clamp(0.0, 1.0) * 0.76;
+        match t < 0.5 || on.is_empty() {
+            true => vec![along(&first, (t * 2.0).min(1.0))],
+            false => on.iter().map(|l| along(l, t * 2.0 - 1.0)).collect(),
+        }
     }
 
     /// The node whose dot is here.
@@ -302,6 +325,33 @@ mod tests {
         ] {
             assert_eq!(host_part(address.parse().unwrap()), want);
         }
+    }
+
+    #[test]
+    fn a_packet_moves_from_node_to_node_and_one_nobody_got_stays_on_the_cable() {
+        use networking_lab_core::{Frame, Traffic};
+        let s = demo();
+        let mac = [2, 0, 0, 0, 0, 1];
+        let bytes = [&[0xff; 6][..], &mac, &[0x12, 0x34]].concat();
+        let frame = |node: &str, mac, at| Frame {
+            node: node.into(),
+            link: "pc1-r1".into(),
+            mac,
+            at,
+            length: bytes.len(),
+            bytes: bytes.clone(),
+        };
+        let mut t = Traffic::default();
+        t.add(frame("pc1", mac, 1));
+        let lost = t.journeys(|_| false)[0].hops[0].clone();
+        t.add(frame("r1", [2; 6], 2));
+        let got = t.journeys(|_| false)[0].hops[0].clone();
+        let (pc1, r1, hub) = (s.places["pc1"], s.places["r1"], s.hubs[0]);
+        let x = |hop: &Hop, t: f64| s.flight(hop, t)[0].x;
+        assert!(pc1.x < x(&got, 0.0) && x(&got, 0.0) < hub.x);
+        assert!((x(&got, 0.5) - hub.x).abs() < 1e-6);
+        assert!(hub.x < x(&got, 1.0) && x(&got, 1.0) < r1.x);
+        assert!((x(&lost, 1.0) - hub.x).abs() < 1e-6);
     }
 
     #[test]

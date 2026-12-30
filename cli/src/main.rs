@@ -8,14 +8,15 @@ mod report;
 use std::io::{IsTerminal, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::Duration;
+use std::process::{ExitCode, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ipnet::IpNet;
 use networking_lab_core::{
-    App, Command as Verb, Edit, Family, Kind, LinkChange, NodeChange, Plan, Position, Route, Routing,
+    App, Command as Verb, Edit, Family, Journey, Kind, LinkChange, NodeChange, Plan, Position, Route,
+    Routing, Traffic,
 };
 use networking_lab_engine::{CommandObserver, Engine, Flavor, Lab, Record, drift, engine, render};
 use serde_json::json;
@@ -200,6 +201,20 @@ enum Command {
     Unplug { file: PathBuf, link: String, node: Option<String> },
     /// Put unplugged cables back
     Plug { file: PathBuf, link: String, node: Option<String> },
+    /// Show packets travel through a running lab: while a command runs in a node, or until Ctrl+C
+    Packets {
+        file: PathBuf,
+        /// Also show what nobody asked for, such as routers greeting each other
+        #[arg(long)]
+        all: bool,
+        /// Show the layers of each packet on each link, and what the routers changed
+        #[arg(long)]
+        layers: bool,
+        /// Where to run COMMAND
+        node: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Follow nodes as they start and stop
     Watch { lab: String },
     /// Open a terminal on a node (vtysh on a router), or run a command there
@@ -445,6 +460,58 @@ fn become_command(argv: &[String]) -> Result<ExitCode> {
     Ok(ExitCode::from(command.status()?.code().unwrap_or(1) as u8))
 }
 
+/// Hands over journeys once nothing more is to come for them, with the time of the first one.
+fn packets(
+    lab: &Lab,
+    plan: &Plan,
+    node: Option<&str>,
+    command: &[String],
+    tell: impl Fn(&[Journey], u64),
+) -> Result<ExitCode> {
+    /// The nodes speak for themselves, and one may be slower to say what it saw.
+    const SETTLED: Duration = Duration::from_millis(400);
+    let argv = match node {
+        Some(node) if command.is_empty() => {
+            return Err(format!("say what {node} should run, such as: ping -c1 NODE").into());
+        }
+        Some(node) => Some(lab.exec_command(node, command, false)?),
+        None => None,
+    };
+    let seen = Arc::new(Mutex::new(Traffic::default()));
+    let into = seen.clone();
+    let capture = lab.packets(plan, move |f| {
+        into.lock().unwrap().add(f);
+    })?;
+    let outside = |link: &str| plan.networks.iter().any(|n| n.name == link && n.external);
+    let now = || seen.lock().unwrap().clone();
+    if let Some(argv) = argv {
+        let mut program = std::process::Command::new(&argv[0]);
+        // What it prints is not part of the answer.
+        let status = program.args(&argv[1..]).stdin(Stdio::null()).stdout(std::io::stderr()).status()?;
+        std::thread::sleep(SETTLED);
+        drop(capture);
+        let journeys = now().journeys(outside);
+        tell(&journeys, journeys.first().map_or(0, |j| j.hops[0].at));
+        return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
+    }
+    let (mut told, mut start) = (0, 0);
+    loop {
+        std::thread::sleep(SETTLED);
+        let time = SystemTime::now().duration_since(UNIX_EPOCH)?.saturating_sub(SETTLED).as_micros() as u64;
+        let traffic = now();
+        let new = |j: &Journey| j.hops[0].at > told && j.hops[0].at <= time;
+        let journeys: Vec<_> = traffic.journeys(outside).into_iter().filter(new).collect();
+        if let (Some(first), Some(last)) = (journeys.first(), journeys.last()) {
+            start = if start == 0 { first.hops[0].at } else { start };
+            told = last.hops[0].at;
+            tell(&journeys, start);
+        }
+        if traffic.is_full() {
+            return Err(format!("stopped after {} frames", traffic.len()).into());
+        }
+    }
+}
+
 fn run(cli: &Cli) -> Result<ExitCode> {
     let json = cli.format == Format::Json;
     match &cli.command {
@@ -647,6 +714,19 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Command::Plug { file, link, node } => {
             let plan = good_plan(file)?;
             Lab::new(find_engine(cli)?, &plan.lab).plug(&plan, link, node.as_deref())?;
+        }
+        Command::Packets { file, all, layers, node, command } => {
+            let plan = good_plan(file)?;
+            let lab = Lab::new(find_engine(cli)?, &plan.lab);
+            return packets(&lab, &plan, node.as_deref(), command, |journeys, start| {
+                let shown: Vec<_> = journeys.iter().filter(|j| *all || !j.housekeeping).cloned().collect();
+                match json {
+                    true => shown.iter().for_each(|j| {
+                        print(&(serde_json::to_string(j).expect("plain data") + "\n"));
+                    }),
+                    false => print(&report::journeys(&shown, start, *layers)),
+                }
+            });
         }
         Command::Watch { lab } => {
             let (lab, _) = find_lab(cli, lab)?;
