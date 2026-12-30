@@ -79,7 +79,11 @@ pub fn status(seen: &Seen, drift: Option<&[Drift]>, foreign: Option<&[Foreign]>)
                 if n.is_running() { n.status.clone() } else { format!("{} ({})", n.status, n.exit_code) };
             let (mut names, mut addresses) = (Vec::new(), Vec::new());
             for i in n.interfaces.iter().flatten() {
-                names.push(if i.up { i.name.clone() } else { format!("{} (unplugged)", i.name) });
+                names.push(match &i.state {
+                    _ if !i.up => format!("{} (unplugged)", i.name),
+                    Some(state) if state != "forwarding" => format!("{} ({state})", i.name),
+                    _ => i.name.clone(),
+                });
                 addresses.extend(i.addresses.iter().map(|a| a.to_string()));
                 names.resize(names.len().max(addresses.len()), String::new());
                 addresses.resize(names.len(), String::new());

@@ -160,7 +160,7 @@ impl Scene {
     pub fn hop(&self, hop: &Hop) -> Option<(Leg, Vec<Leg>)> {
         let (_, hub) = self.links().find(|(l, _)| l.name == hop.link)?;
         let from = hop.from.as_ref().map_or(Some(hub), |n| self.places.get(n).copied())?;
-        let on = hop.to.iter().filter_map(|n| self.places.get(n));
+        let on = hop.to.iter().chain(&hop.ignored).filter_map(|n| self.places.get(n));
         let on = on.map(|to| Leg { from: hub, to: *to, known: true }).collect();
         Some((Leg { from, to: hub, known: true }, on))
     }

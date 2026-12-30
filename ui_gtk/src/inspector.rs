@@ -13,8 +13,8 @@ use ipnet::IpNet;
 use libadwaita as adw;
 use libadwaita::gtk::{self, gio};
 use networking_lab_core::{
-    Command, Edit, Family, Kind, Level, LinkChange, LinkKind, Node, NodeChange, PlanNode, Route, Routing,
-    Via, default_image, topology,
+    Command, Edit, Family, Kind, Level, LinkChange, LinkKind, Node, NodeChange, PlanNode, Port, Route,
+    Routing, Via, default_image, lan, topology,
 };
 
 use adw::prelude::*;
@@ -178,7 +178,23 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
             u.edit(vec![if is { on.clone() } else { off.clone() }]);
         }));
     }
-    for family in Family::ALL {
+    if spec.kind == Kind::Switch {
+        let (u, n) = (ui.clone(), name.to_string());
+        let now = spec.priority.map(|p| p.to_string()).unwrap_or_default();
+        let priority = entry("Spanning tree priority", &now, move |text| {
+            let read = if text.is_empty() { Ok(None) } else { text.parse().map(Some) };
+            match read {
+                Ok(p) => {
+                    u.edit(vec![Edit::SetNode { node: n.clone(), change: NodeChange::Priority(p) }]);
+                }
+                Err(_) => u.toast(&format!("{text} is not a priority like 4096")),
+            }
+        });
+        priority.set_tooltip_text(Some("The switch with the lowest becomes the root. A multiple of 4096"));
+        general.add(&priority);
+    }
+    // A switch passes on frames, whatever is in them.
+    for family in Family::ALL.into_iter().filter(|_| spec.kind != Kind::Switch) {
         let others: Vec<Family> = spec.families.iter().copied().filter(|f| *f != family).collect();
         let both: Vec<Family> =
             Family::ALL.into_iter().filter(|f| others.contains(f) || *f == family).collect();
@@ -196,13 +212,16 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
         if !plan.interfaces.is_empty() {
             let interfaces = group(page, "Interfaces");
             for i in &plan.interfaces {
-                let addresses: Vec<_> = i.addresses.iter().map(|a| a.to_string()).collect();
-                let row = row(&format!("{} on {}", i.name, i.link), &addresses.join("\n"));
+                let mut says: Vec<_> = i.port.iter().map(|p| p.to_string()).collect();
+                says.extend(i.addresses.iter().map(|a| a.to_string()));
+                let row = row(&format!("{} on {}", i.name, i.link), &says.join("\n"));
                 leads_to(ui, &row, Target::Link(i.link.clone()));
                 interfaces.add(&row);
             }
         }
-        routes(ui, spec, plan, page);
+        if spec.kind != Kind::Switch {
+            routes(ui, spec, plan, page);
+        }
         files(ui, spec, plan, page);
     }
 
@@ -322,9 +341,19 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
     page.append(&actions);
 
     let general = group(page, "");
-    let subnets: Vec<_> = link.subnets.iter().map(|s| s.to_string()).collect();
+    let t = &scene.topology;
+    let switched = lan::is_switched(t, link);
+    if switched {
+        vlans(ui, link, &general);
+    }
+    let index = t.links.iter().position(|l| l.name == name).expect("found above");
+    let written = lan::subnet_written_on(t, index);
+    let subnets = written.map(|l| &t.links[l].subnets).into_iter().flatten();
+    let subnets: Vec<_> = subnets.map(|s| s.to_string()).collect();
     let (u, l) = (ui.clone(), name.to_string());
-    general.add(&entry("Subnets", &subnets.join(", "), move |text| {
+    let title =
+        link.untagged().filter(|_| switched).map_or("Subnets".into(), |v| format!("Subnets of VLAN {v}"));
+    let subnet = entry(&title, &subnets.join(", "), move |text| {
         let read: Result<Vec<IpNet>, String> = words(text).map(topology::subnet).collect();
         match read {
             Ok(s) => {
@@ -332,34 +361,48 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
             }
             Err(e) => u.toast(&e),
         }
-    }));
-    let (u, on, off) = (ui.clone(), set(LinkChange::External(true)), set(LinkChange::External(false)));
-    let outside = "Reaches the internet and your own network";
-    general.add(&switch("Connected to the outside", outside, link.external, move |is| {
-        u.edit(vec![if is { on.clone() } else { off.clone() }]);
-    }));
+    });
+    // A trunk without a native VLAN has no subnet of its own.
+    if written.is_some() {
+        general.add(&subnet);
+    }
+    if !switched || link.external {
+        let (u, on, off) = (ui.clone(), set(LinkChange::External(true)), set(LinkChange::External(false)));
+        let outside = "Reaches the internet and your own network";
+        general.add(&switch("Connected to the outside", outside, link.external, move |is| {
+            u.edit(vec![if is { on.clone() } else { off.clone() }]);
+        }));
+    }
 
     let members = group(page, "Connected");
     members.set_description(Some("Leave an address empty to have one picked"));
     for m in &link.members {
-        let interface = scene.plan.node(&m.node).and_then(|n| n.interface_on(name));
-        let now: Vec<_> = interface.iter().flat_map(|i| &i.addresses).map(|a| a.addr().to_string()).collect();
-        let (u, l, n) = (ui.clone(), name.to_string(), m.node.clone());
-        let row = entry(&m.node, &now.join(", "), move |text| match addresses(text) {
-            Ok(addresses) => {
-                let change = LinkChange::Addresses { node: n.clone(), addresses };
-                u.edit(vec![Edit::SetLink { link: l.clone(), change }]);
-            }
-            Err(e) => u.toast(&e),
-        });
+        let plan = scene.plan.node(&m.node);
+        let interfaces = || plan.iter().flat_map(|n| &n.interfaces).filter(|i| i.link == name);
+        let row: gtk::Widget = if lan::is_switch(t, &m.node) {
+            let port = interfaces().map(|i| format!("Port {}", i.name)).collect::<Vec<_>>().join(", ");
+            row(&m.node, &port).upcast()
+        } else {
+            let now: Vec<_> = interfaces().flat_map(|i| &i.addresses).map(|a| a.addr().to_string()).collect();
+            let (u, l, n) = (ui.clone(), name.to_string(), m.node.clone());
+            let row = entry(&m.node, &now.join(", "), move |text| match addresses(text) {
+                Ok(addresses) => {
+                    let change = LinkChange::Addresses { node: n.clone(), addresses };
+                    u.edit(vec![Edit::SetLink { link: l.clone(), change }]);
+                }
+                Err(e) => u.toast(&e),
+            });
+            row.upcast()
+        };
         let (u, edit) = (ui.clone(), Edit::Detach { link: name.to_string(), node: m.node.clone() });
-        row.add_suffix(&small_button(
-            "list-remove-symbolic",
-            &format!("Take {} Off This Link", m.node),
-            move || {
+        let off =
+            small_button("list-remove-symbolic", &format!("Take {} Off This Link", m.node), move || {
                 u.edit(vec![edit.clone()]);
-            },
-        ));
+            });
+        match row.downcast_ref::<adw::EntryRow>() {
+            Some(row) => row.add_suffix(&off),
+            None => row.downcast_ref::<adw::ActionRow>().expect("one of the two").add_suffix(&off),
+        }
         members.add(&row);
     }
 
@@ -368,6 +411,51 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
     let u = ui.clone();
     remove.connect_clicked(move |_| u.remove_selected());
     page.append(&remove);
+}
+
+/// A switch puts what comes without a tag into one VLAN. With tags a cable carries more of them.
+fn vlans(ui: &Rc<Ui>, link: &networking_lab_core::Link, into: &adw::PreferencesGroup) {
+    let change =
+        |vlan, vlans| Edit::SetLink { link: link.name.clone(), change: LinkChange::Vlans { vlan, vlans } };
+    let port = Port::of(link);
+    let (u, tagged, edit) = (ui.clone(), link.vlans.clone(), change(None, Vec::new()));
+    let with = move |edit: &Edit, one: Option<u16>, many: Vec<u16>| {
+        let mut edit = edit.clone();
+        if let Edit::SetLink { change: LinkChange::Vlans { vlan, vlans }, .. } = &mut edit {
+            (*vlan, *vlans) = (one, many);
+        }
+        edit
+    };
+    let now = port.untagged.map(|v| v.to_string()).unwrap_or_default();
+    let title = if port.is_trunk() { "Native VLAN, without a tag" } else { "VLAN" };
+    let (e, w) = (edit.clone(), with);
+    let one = entry(title, &now, move |text| match numbers(text).as_deref() {
+        Ok([]) => {
+            u.edit(vec![w(&e, None, tagged.clone())]);
+        }
+        Ok([v]) => {
+            u.edit(vec![w(&e, Some(*v), tagged.clone())]);
+        }
+        Ok(_) => u.toast("Frames without a tag are in one VLAN. The others go below"),
+        Err(e) => u.toast(e),
+    });
+    into.add(&one);
+    let list = port.tagged.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
+    let (u, vlan) = (ui.clone(), link.vlan);
+    let many = entry("Trunk: VLANs with a tag", &list, move |text| match numbers(text) {
+        Ok(vlans) => {
+            // What it was in without a tag it may now carry with one.
+            let vlan = vlan.filter(|v| !vlans.contains(v));
+            u.edit(vec![with(&edit, vlan, vlans)]);
+        }
+        Err(e) => u.toast(&e),
+    });
+    many.set_tooltip_text(Some("Like 10, 20. Between switches, or to a router with a leg in each"));
+    into.add(&many);
+}
+
+fn numbers(text: &str) -> Result<Vec<u16>, String> {
+    words(text).map(|w| w.parse().map_err(|_| format!("{w} is not a VLAN like 10"))).collect()
 }
 
 fn addresses(text: &str) -> Result<Vec<IpAddr>, String> {
@@ -422,7 +510,7 @@ fn lab(ui: &Rc<Ui>, scene: &Scene, page: &gtk::Box) {
             let what = match link.kind {
                 _ if link.external => "Outside",
                 LinkKind::Cable => "Cable",
-                LinkKind::Segment => "Switch",
+                LinkKind::Segment => "Segment",
             };
             let row = row(&link.name, what);
             leads_to(ui, &row, Target::Link(link.name.clone()));
@@ -436,6 +524,7 @@ pub fn icon(kind: Kind) -> &'static str {
         Kind::Host => "computer-symbolic",
         Kind::Router => "network-transmit-receive-symbolic",
         Kind::Server => "network-server-symbolic",
+        Kind::Switch => "network-wired-symbolic",
     }
 }
 

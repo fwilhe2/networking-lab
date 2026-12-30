@@ -79,8 +79,10 @@ impl Player {
     fn arrange(&mut self, now: Option<(u64, String)>) {
         let shown = self.all.iter().enumerate().filter(|(_, j)| self.housekeeping || !j.housekeeping);
         let hops = |(journey, j): (usize, &Journey)| {
-            let step = move |(hop, h): (usize, &networking_lab_core::Hop)| Step { at: h.at, journey, hop };
-            j.hops.iter().enumerate().map(step).collect::<Vec<_>>()
+            // Copies that leave a switch at once are shown at once.
+            let first = |hop: usize| std::ptr::eq(j.beside(hop).next().expect("itself"), &j.hops[hop]);
+            let step = |(hop, h): (usize, &networking_lab_core::Hop)| Step { at: h.at, journey, hop };
+            j.hops.iter().enumerate().filter(|(n, _)| first(*n)).map(step).collect::<Vec<_>>()
         };
         self.steps = shown.flat_map(hops).collect();
         self.steps.sort_by_key(|s| s.at);
@@ -228,6 +230,29 @@ mod tests {
         p.set(journeys(&[(1, 10), (2, 20), (3, 30)]));
         assert_eq!(p.place(), (3, 3));
         assert_eq!(p.flying().unwrap().journey.title, "ARP who has 10.0.0.3?");
+    }
+
+    #[test]
+    fn copies_that_leave_a_switch_together_are_one_step() {
+        let mut t = Traffic::default();
+        let mac = [2, 0, 0, 0, 0, 1];
+        let arp = [&[0, 1, 8, 0, 6, 4, 0, 1][..], &mac, &[10, 0, 0, 1], &[0; 6], &[10, 0, 0, 2]].concat();
+        let bytes = [&[0xff; 6][..], &mac, &[8, 6], &arp].concat();
+        let mut see = |node: &str, link: &str, sent, at| {
+            let (node, link, bytes) = (node.into(), link.into(), bytes.clone());
+            t.add(Frame { node, link, mac, sent, at, length: bytes.len(), bytes });
+        };
+        see("pc1", "a", None, 1);
+        see("sw", "a", Some(false), 2);
+        see("sw", "b", Some(true), 3);
+        see("sw", "c", Some(true), 4);
+        let mut p = Player::default();
+        p.set(t.journeys(|_| false));
+        assert_eq!((p.journeys().count(), p.place().1), (1, 2));
+        p.go(1);
+        p.go(1);
+        let f = p.flying().unwrap();
+        assert_eq!(f.journey.beside(f.hop).count(), 2);
     }
 
     #[test]

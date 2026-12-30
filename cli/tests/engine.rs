@@ -25,7 +25,16 @@ fn engine() -> Option<String> {
 fn example(name: &str, engine: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples").join(name);
     let text = std::fs::read_to_string(path).unwrap();
-    if engine == "docker" { text.replace("10.", "10.1").replace("2001:db8", "2001:db9") } else { text }
+    if engine != "docker" {
+        return text;
+    }
+    // In a topology only the first number, as 10.90.10.0 has another.
+    let text = if name.ends_with(".toml") {
+        text.replace("\"10.", "\"10.1").replace(" 10.", " 10.1")
+    } else {
+        text.replace("10.", "10.1")
+    };
+    text.replace("2001:db8", "2001:db9")
 }
 
 struct Lab {
@@ -254,4 +263,40 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     settles("pc1", "srv", "r1 r3 srv");
     let status = lab.ok(&["status", lab.path()]);
     assert!(status.contains("Matches the topology"), "{status}");
+}
+
+/// Two switches with two cables between them, two VLANs, and a router with a leg in each.
+#[test]
+fn switches_keep_vlans_apart_and_survive_a_cut_cable() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "vlans");
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+    let status = lab.ok(&["status", lab.path()]);
+    assert!(status.contains("Matches the topology") && status.contains("eth1 (blocking)"), "{status}");
+    assert_eq!(ways(&lab, "staff1", "staff2"), ["sw1 sw2 staff2"; 2]);
+    assert_eq!(ways(&lab, "staff1", "guest1"), ["sw1 r1 sw1 guest1"; 2]);
+
+    // Who has not been heard of is asked for by everyone in the VLAN, and by nobody else.
+    let ask = "ip neigh flush all; ping -4 -c1 -W2 staff2";
+    let seen = lab.ok(&["packets", lab.path(), "staff1", "sh", "-c", ask]);
+    let seen: String =
+        seen.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ") + "\n").collect();
+    assert!(seen.contains("staff1 → sw1 → sw2, r1 → staff2 ARP who has"), "{seen}");
+    assert!(seen.contains("staff1 → sw1 → sw2 → staff2 ICMP echo request"), "{seen}");
+    let layers = lab.ok(&["packets", lab.path(), "--layers", "staff1", "ping", "-6", "-c1", "guest1"]);
+    assert!(layers.contains("VLAN 20, was 10"), "the router moves it from one VLAN to the other: {layers}");
+    let tree = lab.ok(&["packets", lab.path(), "--all", "staff1", "sleep", "3"]);
+    assert!(tree.contains("STP I am the root"), "{tree}");
+
+    // The spare cable takes over, which takes the protocol some seconds.
+    lab.ok(&["unplug", lab.path(), "uplink1"]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+    lab.ok(&["plug", lab.path(), "uplink1"]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+    assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
+
+    lab.exec("sw1", &["bridge", "vlan", "del", "dev", "eth3", "vid", "10"]);
+    let path = lab.ok(&["status", lab.path()]);
+    assert!(path.contains("sw1: eth3 is in no VLAN, the plan says VLAN 10"), "{path}");
 }

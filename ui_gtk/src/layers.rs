@@ -244,7 +244,8 @@ impl Layer {
         }
         for l in hop.packet.layer(osi) {
             lines.push(format!("{}: {}", l.protocol, l.summary));
-            add("Protocol", &l.protocol, None);
+            add("Protocol", &l.protocol, l.added.then_some("not there"));
+            changed |= l.added;
             for f in &l.fields {
                 changed |= f.was.is_some();
                 add(f.name, &f.value, f.was.as_deref());
@@ -268,6 +269,10 @@ fn about(journey: &Journey, nth: usize) -> String {
     let hop = &journey.hops[nth];
     let after = hop.at - journey.hops[0].at;
     let when = if nth == 0 { String::new() } else { format!(", {after} µs later") };
-    let lost = if hop.to.is_empty() { ". Nobody got it" } else { "" };
+    let lost = match () {
+        _ if hop.is_lost() => ". Nobody got it",
+        _ if hop.to.is_empty() => ". The switch did not know the way and asked everyone",
+        _ => "",
+    };
     format!("Cable {} of {}: {}{when}{lost}", nth + 1, journey.hops.len(), journey.leg(nth))
 }

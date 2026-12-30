@@ -84,6 +84,11 @@ pub struct Port {
 }
 
 impl Port {
+    /// What the ends of a link with a switch are like.
+    pub fn of(link: &Link) -> Port {
+        Port { untagged: link.untagged(), tagged: link.vlans.clone() }
+    }
+
     pub fn is_trunk(&self) -> bool {
         !self.tagged.is_empty()
     }
@@ -281,15 +286,11 @@ pub fn plan(topology: &Topology) -> Plan {
                     false => Family::ALL.iter().filter_map(|f| l.subnet(*f)).collect(),
                 },
                 external: l.external,
-                port: is_switched(topology, l).then(|| port(l)),
+                port: is_switched(topology, l).then(|| Port::of(l)),
             })
             .collect();
     }
     plan
-}
-
-fn port(link: &Link) -> Port {
-    Port { untagged: link.untagged(), tagged: link.vlans.clone() }
 }
 
 fn validate(t: &Topology, lans: &[Lan]) -> Vec<Diagnostic> {
@@ -539,7 +540,7 @@ fn interfaces(t: &Topology, lans: &[Lan], name: &str, addresses: &Addresses) -> 
             lan: None,
         };
         if is_switch(t, name) {
-            out.push(PlanInterface { port: Some(port(link)), ..cable });
+            out.push(PlanInterface { port: Some(Port::of(link)), ..cable });
             continue;
         }
         let here = |tagged: bool| {

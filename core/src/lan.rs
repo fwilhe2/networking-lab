@@ -55,6 +55,16 @@ impl Lan {
     }
 }
 
+/// The link that the subnet of this one is written on: itself, or another of the same VLAN. None
+/// on a trunk without a native VLAN, which has no subnet of its own.
+pub fn subnet_written_on(t: &Topology, link: usize) -> Option<usize> {
+    let all = lans(t);
+    let lan = all.iter().find(|l| l.place(link).is_some_and(|p| p.tag.is_none()))?;
+    let written = |l: &usize| !t.links[*l].subnets.is_empty();
+    let mut untagged = lan.places.iter().filter(|p| p.tag.is_none()).map(|p| p.link);
+    Some(Some(link).filter(written).or_else(|| untagged.find(written)).unwrap_or(link))
+}
+
 pub fn is_switch(t: &Topology, node: &str) -> bool {
     t.nodes.get(node).is_some_and(|n| n.kind == Kind::Switch)
 }

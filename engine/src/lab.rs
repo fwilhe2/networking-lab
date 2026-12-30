@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
-use networking_lab_core::{Family, Frame, Kind, Plan, PlanNode, default_image};
+use networking_lab_core::{Family, Frame, Kind, Plan, PlanNode, Port, default_image};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -40,6 +40,13 @@ pub struct SeenInterface {
     pub up: bool,
     /// Without link-local addresses, which every IPv6 interface has.
     pub addresses: Vec<IpNet>,
+    /// On a switch, what the spanning tree protocol does with this port: `forwarding`, `blocking`,
+    /// or `listening` and `learning` before it forwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// On a switch, the VLANs the port is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<Port>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -236,13 +243,25 @@ impl Lab {
 
     /// One question for both, because each costs a new process in the node.
     fn look_inside(&self, container: &str) -> Option<(Vec<SeenInterface>, BTreeSet<String>)> {
-        let script = format!("ip -j addr; grep '{HOSTS_MARK}$' /etc/hosts || true");
+        let script =
+            format!("ip -j -d addr; bridge -j vlan 2> /dev/null; grep '{HOSTS_MARK}$' /etc/hosts || true");
         let out = self.engine.read(&strings(&["exec", container, "sh", "-c", &script])).ok()?;
         let mut answers = serde_json::Deserializer::from_str(&out.stdout).into_iter::<Vec<Value>>();
         let list = answers.next()?.ok()?;
-        let hosts = out.stdout[answers.byte_offset()..].lines().filter(|l| !l.is_empty());
+        let mut end = answers.byte_offset();
+        // None where the image has no `bridge`. A port in no VLAN is left out of its answer.
+        let mut vlans = None;
+        if let Some(Ok(all)) = answers.next() {
+            (vlans, end) = (Some(all), answers.byte_offset());
+        }
+        let hosts = out.stdout[end..].lines().filter(|l| !l.is_empty());
         let hosts = hosts.map(str::to_string).collect();
         let read = |i: &Value| SeenInterface {
+            state: i["linkinfo"]["info_slave_data"]["state"].as_str().map(str::to_string),
+            port: vlans.as_ref().filter(|_| i["linkinfo"]["info_slave_kind"] == "bridge").map(|all| {
+                let mine = all.iter().find(|v| v["ifname"] == i["ifname"]);
+                read_port(mine.unwrap_or(&Value::Null))
+            }),
             name: text(&i["ifname"]),
             up: is_up(i),
             addresses: i["addr_info"]
@@ -655,14 +674,44 @@ fn parse_event(line: &str) -> Option<Event> {
     Some(Event { node: node.to_string(), action: action.to_string() })
 }
 
+/// One port as `bridge -j vlan` describes it.
+fn read_port(raw: &Value) -> Port {
+    let mut port = Port { untagged: None, tagged: Vec::new() };
+    for v in raw["vlans"].as_array().into_iter().flatten() {
+        let first = v["vlan"].as_u64().unwrap_or(0) as u16;
+        if v["flags"].as_array().is_some_and(|f| f.iter().any(|f| f == "PVID")) {
+            port.untagged = Some(first);
+        } else {
+            port.tagged.extend(first..=v["vlanEnd"].as_u64().map_or(first, |e| e as u16));
+        }
+    }
+    port
+}
+
+/// The ends that the spanning tree protocol keeps closed: a link and a switch on it.
+pub fn closed(plan: &Plan, seen: &Seen) -> BTreeSet<(String, String)> {
+    in_state(plan, seen, |i| i.up && i.state.as_deref() == Some("blocking"))
+}
+
+/// Whether a switch has not yet decided what to do with a port. It takes seconds, and nobody
+/// says when it is done.
+pub fn settles(seen: &Seen) -> bool {
+    let young = |i: &SeenInterface| matches!(i.state.as_deref(), Some("listening" | "learning"));
+    seen.nodes.iter().filter(|n| n.is_running()).flat_map(|n| n.interfaces.iter().flatten()).any(young)
+}
+
 /// The ends that are pulled out: a link and a node on it.
 pub fn unplugged(plan: &Plan, seen: &Seen) -> BTreeSet<(String, String)> {
-    let down = |node: &str, interface: &str| {
+    in_state(plan, seen, |i| !i.up)
+}
+
+fn in_state(plan: &Plan, seen: &Seen, is: impl Fn(&SeenInterface) -> bool) -> BTreeSet<(String, String)> {
+    let there = |node: &str, interface: &str| {
         let interfaces = seen.node(node).and_then(|n| n.interfaces.as_ref());
-        interfaces.into_iter().flatten().any(|i| i.name == interface && !i.up)
+        interfaces.into_iter().flatten().any(|i| i.name == interface && is(i))
     };
     let ends = plan.nodes.iter().flat_map(|n| n.interfaces.iter().map(move |i| (n, i)));
-    ends.filter(|(n, i)| down(&n.name, &i.name)).map(|(n, i)| (i.link.clone(), n.name.clone())).collect()
+    ends.filter(|(n, i)| there(&n.name, &i.name)).map(|(n, i)| (i.link.clone(), n.name.clone())).collect()
 }
 
 /// Where reality differs from the plan.
@@ -724,6 +773,21 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
             if there.is_some_and(|s| !s.up) {
                 // Said below, and not what is missing because of it.
                 continue;
+            }
+            if let (Some(plan), Some(is)) = (&i.port, there.and_then(|s| s.port.as_ref())) {
+                let sorted = |p: &Port| {
+                    let mut p = p.clone();
+                    p.tagged.sort_unstable();
+                    p
+                };
+                if sorted(plan) != sorted(is) {
+                    let is = if is.untagged.is_none() && is.tagged.is_empty() {
+                        "in no VLAN".to_string()
+                    } else {
+                        is.to_string()
+                    };
+                    say(what, format!("{} is {is}, the plan says {plan}", i.name));
+                }
             }
             let has = there.map_or(&none, |s| &s.addresses);
             for family in Family::ALL {
@@ -835,6 +899,66 @@ mod tests {
         let mut ids = std::fs::read_to_string(dir.join("networks")).unwrap_or_default();
         ids += &format!("{link}\n");
         std::fs::write(dir.join("networks"), ids).unwrap();
+    }
+
+    /// What `ip` and `bridge` say about a switch, as recorded but for what is not read.
+    fn put_switch(dir: &Path, state: &str, vlan: u16) {
+        let json = serde_json::json!([{
+            "Name": "/demo-sw", "Config": { "Labels": { LABEL_LAB: "demo", LABEL_NODE: "sw", LABEL_KIND: "switch" } },
+            "State": { "Status": "running" },
+            "NetworkSettings": { "Networks": { "demo-a-sw": {}, "demo-sw-b": {} } }
+        }]);
+        std::fs::write(dir.join("abc.json"), json.to_string()).unwrap();
+        std::fs::write(dir.join("ps"), "abc\n").unwrap();
+        let port = |name: &str, state: &str| {
+            format!(
+                r#"{{"ifname":"{name}","flags":["BROADCAST","UP"],"addr_info":[],"linkinfo":{{"info_slave_kind":"bridge","info_slave_data":{{"state":"{state}"}}}}}}"#
+            )
+        };
+        let vlans = format!(
+            r#"[{{"ifname":"eth0","vlans":[{{"vlan":{vlan},"flags":["PVID","Egress Untagged"]}}]}},
+            {{"ifname":"eth1","vlans":[{{"vlan":10,"vlanEnd":12}},{{"vlan":20}}]}}]"#
+        );
+        let said = format!("[{},{}]\n{vlans}\n", port("eth0", "forwarding"), port("eth1", state));
+        std::fs::write(dir.join("demo-sw.exec"), said).unwrap();
+    }
+
+    const SWITCHED: &str = "name='demo'\n[nodes]\na={}\nsw={kind='switch'}\nb={kind='switch'}\n\
+        [[links]]\nvlan=10\nsubnet='10.0.0.0/24'\nmembers=['a','sw']\n\
+        [[links]]\nvlans=[20,10,11,12]\nmembers=['sw','b']";
+
+    #[test]
+    fn a_closed_port_and_one_that_is_not_ready_are_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = lab(dir.path());
+        let p = plan(&SWITCHED.parse().unwrap());
+        for (state, shut, young) in
+            [("blocking", true, false), ("listening", false, true), ("forwarding", false, false)]
+        {
+            put_switch(dir.path(), state, 10);
+            let seen = l.observe().unwrap();
+            let want: BTreeSet<_> =
+                shut.then(|| ("sw-b".to_string(), "sw".to_string())).into_iter().collect();
+            assert_eq!((closed(&p, &seen), settles(&seen)), (want, young), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_vlan_changed_by_hand_is_drift() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = lab(dir.path());
+        let p = plan(&SWITCHED.parse().unwrap());
+        put_switch(dir.path(), "forwarding", 10);
+        let text = drift_text(&p, &l.observe().unwrap());
+        assert!(!text.contains("VLAN") && !text.contains("trunk"), "in another order it is the same: {text}");
+        put_switch(dir.path(), "forwarding", 20);
+        let text = drift_text(&p, &l.observe().unwrap());
+        assert!(text.contains("sw: eth0 is VLAN 20, the plan says VLAN 10"), "{text}");
+        let said = std::fs::read_to_string(dir.path().join("demo-sw.exec")).unwrap();
+        let (links, _) = said.split_once('\n').unwrap();
+        std::fs::write(dir.path().join("demo-sw.exec"), format!("{links}\n[]\n")).unwrap();
+        let text = drift_text(&p, &l.observe().unwrap());
+        assert!(text.contains("sw: eth0 is in no VLAN, the plan says VLAN 10"), "{text}");
     }
 
     fn drift_text(plan: &Plan, seen: &Seen) -> String {

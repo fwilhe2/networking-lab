@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::lan::{Lan, is_switch, is_switched, lans};
+use crate::lan::{Lan, is_switch, is_switched, lans, subnet_written_on};
 use crate::topology::{Family, Kind, Link, ParseError, Position, Route, Routing, Topology, is_name};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +91,7 @@ pub enum NodeChange {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LinkChange {
+    /// On a link with a switch they are those of its VLAN, wherever that has them written.
     Subnets(Vec<IpNet>),
     External(bool),
     /// Empty: allocate.
@@ -285,7 +286,8 @@ impl Editor<'_> {
                 let i = self.link(link)?;
                 match change {
                     LinkChange::Subnets(subnets) => {
-                        self.link_table(i)?.insert("subnet", one_or_many(subnets));
+                        let on = subnet_written_on(&self.before, i).unwrap_or(i);
+                        self.link_table(on)?.insert("subnet", one_or_many(subnets));
                     }
                     LinkChange::External(true) => {
                         self.link_table(i)?.insert("external", toml_edit::value(true));
@@ -650,6 +652,16 @@ mod tests {
         good(&t);
         let (_, t) = run(VLANS, &[set("sw1-staff1", 30), set("sw1-staff1", 31)]);
         assert_eq!(t.links[3].subnets[0].to_string(), "10.0.1.0/24");
+        good(&t);
+    }
+
+    #[test]
+    fn a_subnet_is_changed_where_its_vlan_has_it_written() {
+        let subnets = vec!["10.7.0.0/24".parse().unwrap()];
+        let (_, t) =
+            run(VLANS, &[Edit::SetLink { link: s("sw2-staff2"), change: LinkChange::Subnets(subnets) }]);
+        let of = |name: &str| t.links.iter().find(|l| l.name == name).unwrap().subnets.len();
+        assert_eq!((of("sw1-staff1"), of("sw2-staff2")), (1, 0));
         good(&t);
     }
 

@@ -55,3 +55,12 @@ members = ["sw2", "staff2"]
 [[links]]
 vlan = 20
 members = ["sw2", "guest2"]
+
+[layout]
+r1 = { x = 0, y = 0 }
+sw1 = { x = 0, y = 200 }
+sw2 = { x = 420, y = 200 }
+staff1 = { x = -160, y = 400 }
+guest1 = { x = 160, y = 400 }
+staff2 = { x = 320, y = 400 }
+guest2 = { x = 600, y = 400 }

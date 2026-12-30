@@ -18,7 +18,7 @@ use libadwaita::gtk::{self, gdk, gio, glib};
 use networking_lab_core::{
     App, Command, Edit, Frame, Kind, Level, Observer, Position, Topology, Traffic, edit, layout,
 };
-use networking_lab_engine::{self as engine, Reach, Seen, drift, render, unplugged};
+use networking_lab_engine::{self as engine, Reach, Seen, closed, drift, render, settles, unplugged};
 
 use adw::prelude::*;
 
@@ -122,6 +122,8 @@ pub struct Ui {
     words: RefCell<HashMap<String, Word>>,
     reach: RefCell<Vec<Reach>>,
     unplugged: RefCell<BTreeSet<(String, String)>>,
+    /// The ends the spanning tree protocol keeps closed.
+    closed: RefCell<BTreeSet<(String, String)>>,
     path_bar: PathBar,
     paths: RefCell<Vec<engine::Path>>,
     /// Counts the questions about a path, so that a late answer to an old one is dropped.
@@ -413,6 +415,7 @@ impl Ui {
         let reach = self.reach.borrow();
         let paths = self.paths.borrow();
         let unplugged = self.unplugged.borrow();
+        let closed = self.closed.borrow();
         let player = self.player.borrow();
         // Without motion a packet is on its cable, and then on the next.
         let still = !adw::is_animations_enabled(&self.area);
@@ -427,6 +430,7 @@ impl Ui {
             paths: &paths,
             packet,
             unplugged: Some(&unplugged),
+            closed: Some(&closed),
             landed: landed.as_ref().map(|(n, t)| (n.as_str(), *t)),
             focused: self.area.has_focus(),
         };
@@ -649,6 +653,14 @@ impl Ui {
                 });
                 ui.words.replace(words.collect());
                 ui.unplugged.replace(seen.iter().flat_map(|s| unplugged(&ui.app.plan(), s)).collect());
+                ui.closed.replace(seen.iter().flat_map(|s| closed(&ui.app.plan(), s)).collect());
+                if seen.as_ref().is_some_and(settles) {
+                    // The engine says nothing when a switch opens a port, so it is asked.
+                    let ui = Rc::downgrade(&ui);
+                    glib::timeout_add_seconds_local_once(1, move || {
+                        ui.upgrade().inspect(|ui| ui.look());
+                    });
+                }
                 if seen.as_ref().is_none_or(|s| s.is_empty()) {
                     ui.end_path();
                     ui.end_packets();
@@ -1134,6 +1146,7 @@ impl Ui {
         self.words.replace(HashMap::new());
         self.reach.replace(Vec::new());
         self.unplugged.replace(BTreeSet::new());
+        self.closed.replace(BTreeSet::new());
         self.end_path();
         self.seen.replace(None);
         self.set_file(file, disk);
@@ -1329,7 +1342,10 @@ impl Ui {
             Command::Build => {
                 let build = async move {
                     let build = |l: &networking_lab_engine::Lab| {
-                        Kind::ALL.iter().try_for_each(|k| l.build(networking_lab_core::default_image(*k)))
+                        let mut images = Kind::ALL.map(networking_lab_core::default_image).to_vec();
+                        images.sort_unstable();
+                        images.dedup();
+                        images.into_iter().try_for_each(|i| l.build(i))
                     };
                     ui.runner.ask("", build).await
                 };
@@ -1399,7 +1415,7 @@ impl Ui {
 }
 
 fn connect(nodes: Vec<String>, external: bool) -> Edit {
-    Edit::Connect { nodes, name: None, subnets: Vec::new(), external }
+    Edit::Connect { nodes, name: None, subnets: Vec::new(), external, vlan: None, vlans: Vec::new() }
 }
 
 /// What plugging a cable from a node into something means.
@@ -1568,6 +1584,7 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         words: RefCell::default(),
         reach: RefCell::default(),
         unplugged: RefCell::default(),
+        closed: RefCell::default(),
         path_bar,
         paths: RefCell::default(),
         path_asked: Cell::default(),
@@ -1658,7 +1675,7 @@ fn wire_packets(ui: &Rc<Ui>, chosen: async_channel::Receiver<usize>) {
 fn wire_tools(ui: &Rc<Ui>, tools: &gtk::Box) {
     for kind in Kind::ALL {
         let label = kind.title();
-        let tip = format!("Add a {label} ({})", &label[..1]);
+        let tip = format!("Add a {label} ({})", menu::letter(kind));
         let content = adw::ButtonContent::builder().icon_name(inspector::icon(kind)).label(label).build();
         let b = gtk::Button::builder().child(&content).tooltip_text(tip).build();
         let ui = ui.clone();

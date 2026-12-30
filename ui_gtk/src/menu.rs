@@ -33,7 +33,7 @@ pub fn place(command: Command) -> Place {
         Command::Unplug | Command::Plug => Link,
         Command::Rename | Command::Remove => Node,
         Command::Undo | Command::Redo | Command::Up | Command::Down | Command::Log => Button,
-        Command::Add => Direct("the Host, Router and Server buttons, or H, R and S"),
+        Command::Add => Direct("the Host, Router, Server and Switch buttons, or H, R, S and L"),
         Command::Move => Direct("drag a node, or press an arrow key"),
         Command::Connect => Direct("drag from the dot on a node to another node"),
         Command::Attach => Direct("drag from the dot on a node to a link"),
@@ -200,15 +200,27 @@ pub enum CanvasKey {
     Cancel,
 }
 
+/// The letter that adds a node. A server had the S first, and a switch is what a LAN is made of.
+pub fn letter(kind: Kind) -> char {
+    match kind {
+        Kind::Host => 'H',
+        Kind::Router => 'R',
+        Kind::Server => 'S',
+        Kind::Switch => 'L',
+    }
+}
+
 pub fn canvas_key(key: Key, mods: ModifierType) -> Option<CanvasKey> {
     if mods.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK) {
         return None;
     }
     let step = if mods.contains(ModifierType::SHIFT_MASK) { 5.0 } else { 1.0 };
+    let kind =
+        key.to_unicode().and_then(|c| Kind::ALL.into_iter().find(|k| letter(*k) == c.to_ascii_uppercase()));
+    if let Some(kind) = kind {
+        return Some(CanvasKey::Add(kind));
+    }
     Some(match key {
-        Key::h | Key::H => CanvasKey::Add(Kind::Host),
-        Key::r | Key::R => CanvasKey::Add(Kind::Router),
-        Key::s | Key::S => CanvasKey::Add(Kind::Server),
         Key::p | Key::P => CanvasKey::Path,
         Key::w | Key::W => CanvasKey::Packets,
         Key::space => CanvasKey::Play,
@@ -269,6 +281,7 @@ mod tests {
     fn letters_draw_only_without_control() {
         assert_eq!(canvas_key(Key::r, ModifierType::empty()), Some(CanvasKey::Add(Kind::Router)));
         assert_eq!(canvas_key(Key::s, ModifierType::empty()), Some(CanvasKey::Add(Kind::Server)));
+        assert_eq!(canvas_key(Key::L, ModifierType::SHIFT_MASK), Some(CanvasKey::Add(Kind::Switch)));
         assert_eq!(canvas_key(Key::s, ModifierType::CONTROL_MASK), None);
         assert_eq!(canvas_key(Key::r, ModifierType::CONTROL_MASK), None);
         assert_eq!(canvas_key(Key::Up, ModifierType::SHIFT_MASK), Some(CanvasKey::Nudge(0.0, -5.0)));
