@@ -51,8 +51,10 @@ cargo install --locked --path cli
 That puts `networking-lab` in `~/.cargo/bin`. To try it without installing, write
 `cargo run -- COMMAND` instead of `networking-lab COMMAND`. `cargo uninstall networking-lab-cli` removes it.
 
-The first `up` builds the images the nodes run, which takes a few minutes. They are Debian stable with
-networking tools, and [FRR](https://frrouting.org) on routers. `networking-lab build` does it ahead of time.
+The first `up` downloads the images the nodes run. They are Debian stable with networking tools, and
+[FRR](https://frrouting.org) on routers, for amd64 and arm64. They are rebuilt every week for Debian's
+security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or `-base`) gets the newest.
+`networking-lab build` builds them on your machine instead, which takes a few minutes, and labs then use those.
 
 ## Your first lab
 

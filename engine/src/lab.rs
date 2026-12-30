@@ -333,7 +333,9 @@ impl Lab {
         for (kind, _) in IMAGES {
             let image = default_image(kind);
             if plan.nodes.iter().any(|n| n.image == image) && !self.has_image(image)? {
-                self.build(image)?;
+                self.engine.run_streaming(&strings(&["pull", image])).map_err(|e| {
+                    EngineError(format!("{e}\n`networking-lab build` builds the images here instead"))
+                })?;
             }
         }
 
@@ -376,14 +378,19 @@ impl Lab {
     }
 
     /// Builds one of the project's images, and first those it is based on if they are missing.
+    /// It gets the published image's name, so that a lab uses it. The registry may be left out.
     pub fn build(&self, image: &str) -> Result {
-        let Some(at) = IMAGES.iter().position(|(k, _)| default_image(*k) == image) else {
+        let Some(at) = IMAGES.iter().position(|(k, _)| {
+            let name = default_image(*k);
+            name == image || name.rsplit('/').next() == Some(image)
+        }) else {
             let ours: Vec<_> = IMAGES.iter().map(|(k, _)| default_image(*k)).collect();
             return Err(EngineError(format!(
                 "{image} is not one of the project's images: {}",
                 ours.join(", ")
             )));
         };
+        let image = default_image(IMAGES[at].0);
         if at > 0 && !self.has_image(default_image(IMAGES[0].0))? {
             self.build(default_image(IMAGES[0].0))?;
         }
@@ -634,6 +641,7 @@ mod tests {
               "network inspect") grep -qsx "$3" "$d/networks" && cat "$d/networks.json" || { [ -f "$d/exists" ] && grep -qx "$3" "$d/exists"; } ;;
               "image inspect") [ ! -f "$d/noimage" ] || grep -qsx "$3" "$d/built" ;;
               "build "*) echo "$3" >> "$d/built" ;;
+              "pull "*) [ ! -f "$d/nopull" ] && echo "$2" >> "$d/built" ;;
               "cp "*) cat "$2" >> "$d/copied" ;;
               "exec "*) cat "$d/$2.exec" 2>/dev/null; [ ! -f "$d/$2.fails" ] ;;
               "events "*) cat "$d/events"; sleep 20 ;;
@@ -655,7 +663,7 @@ mod tests {
     fn put_r1(dir: &Path, status: &str, digest: &str) {
         let json = serde_json::json!([{
             "Id": "abc", "Name": "/demo-r1",
-            "Config": { "Image": "docker.io/library/networking-lab-router:trixie", "Labels": {
+            "Config": { "Image": "ghcr.io/fwilhe2/networking-lab-router:trixie", "Labels": {
                 LABEL_LAB: "demo", LABEL_NODE: "r1", LABEL_KIND: "router", LABEL_DIGEST: digest } },
             "State": { "Status": status, "ExitCode": 137 },
             "NetworkSettings": { "Networks": { "demo-pc1-r1": {}, "demo-r1-pc2": {} } }
@@ -787,12 +795,38 @@ mod tests {
     }
 
     #[test]
-    fn missing_project_images_are_built_base_first() {
+    fn up_pulls_the_project_images_that_are_missing_and_builds_none() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("noimage"), "").unwrap();
+        std::fs::write(dir.path().join("built"), format!("{}\n", default_image(Kind::Host))).unwrap();
         lab(dir.path()).up(&demo()).unwrap();
-        let builds: Vec<_> = changes(dir.path()).into_iter().filter(|c| c.starts_with("build")).collect();
+        let done = changes(dir.path());
+        let fetched: Vec<_> =
+            done.iter().filter(|c| c.starts_with("pull") || c.starts_with("build")).collect();
+        assert_eq!(fetched, [&format!("pull {}", default_image(Kind::Router))]);
+        assert!(done[0].starts_with("pull"), "before anything is made: {done:#?}");
+    }
+
+    #[test]
+    fn a_failed_pull_says_how_to_build_instead_and_makes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("noimage"), "").unwrap();
+        std::fs::write(dir.path().join("nopull"), "").unwrap();
+        let err = lab(dir.path()).up(&demo()).unwrap_err().to_string();
+        assert!(err.contains("networking-lab build"), "{err}");
+        assert!(changes(dir.path()).iter().all(|c| c.starts_with("pull")));
+    }
+
+    #[test]
+    fn building_starts_with_a_missing_base_and_takes_short_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("noimage"), "").unwrap();
+        let l = lab(dir.path());
+        l.build("networking-lab-router:trixie").unwrap();
+        let builds = changes(dir.path());
         assert_eq!(builds.len(), 2, "{builds:?}");
+        assert!(builds.iter().all(|b| b.starts_with("build -t ghcr.io/")), "{builds:?}");
+        assert!(l.build("router:trixie").is_err());
         assert!(
             builds[0].contains("networking-lab-base:trixie")
                 && builds[1].contains("networking-lab-router:trixie")

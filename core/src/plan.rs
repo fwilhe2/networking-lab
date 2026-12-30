@@ -140,11 +140,11 @@ impl Plan {
 }
 
 /// The project's own image for a kind. Images are data: a topology overrides them per kind and
-/// per node. All are Debian stable.
+/// per node. All are Debian stable, and published by `.github/workflows/images.yml`.
 pub fn default_image(kind: Kind) -> &'static str {
     match kind {
-        Kind::Host => "networking-lab-base:trixie",
-        Kind::Router => "networking-lab-router:trixie",
+        Kind::Host => "ghcr.io/fwilhe2/networking-lab-base:trixie",
+        Kind::Router => "ghcr.io/fwilhe2/networking-lab-router:trixie",
     }
 }
 
@@ -628,6 +628,6 @@ mod tests {
                     [[links]]\nname='l'\nsubnet='10.0.0.0/24'\nmembers=['a','b','c']",
         );
         let images: Vec<_> = p.nodes.iter().map(|n| n.image.as_str()).collect();
-        assert_eq!(images, ["networking-lab-base:trixie", "lab:1", "node:1"]);
+        assert_eq!(images, ["ghcr.io/fwilhe2/networking-lab-base:trixie", "lab:1", "node:1"]);
     }
 }

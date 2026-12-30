@@ -54,7 +54,7 @@ jobs:
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for image in networking-lab-base networking-lab-router; do
-            docker tag "$image:$RELEASE" "$REGISTRY/$image:$RELEASE-${{ matrix.arch }}"
+            docker tag "$REGISTRY/$image:$RELEASE" "$REGISTRY/$image:$RELEASE-${{ matrix.arch }}"
             docker push "$REGISTRY/$image:$RELEASE-${{ matrix.arch }}"
           done
 

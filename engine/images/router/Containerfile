@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # networking-lab-router: the base plus FRR, from Debian. `vtysh` is its Cisco-like shell.
-ARG BASE=networking-lab-base:trixie
+ARG BASE=ghcr.io/fwilhe2/networking-lab-base:trixie
 FROM ${BASE}
 
 ARG DEBIAN_FRONTEND=noninteractive

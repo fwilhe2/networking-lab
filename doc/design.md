@@ -273,7 +273,7 @@ deliberately is the proposal; pinning by digest as well, for reproducible builds
 - **Build locally** with the engine (`podman build`) from the project's Containerfiles. No registry
   needed, and fully transparent, but the first run takes minutes.
 
-Default to pull, with build as a CLI command and menu item. Where they are published is **OQ-14**.
+Default to pull, with build as a CLI command and menu item. They are published to `ghcr.io/fwilhe2`.
 Pulled and built images carry the same labels as containers, so they are identifiable and never
 removed without asking (§3.2).
 
@@ -399,8 +399,10 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - **OQ-9, repository:** this one.
 - **OQ-10, tools in the base image:** the full list.
 - **OQ-11, FRR:** Debian's package.
-- **OQ-12, OQ-13, OQ-14:** open. Images are built locally from Containerfiles inside the program, pinned to
-  the codename `trixie`.
+- **OQ-12, OQ-13:** open. Debian is pinned to the codename `trixie`.
+- **OQ-14, where images are published:** `ghcr.io/fwilhe2`, by CI, once real labs have run on each
+  architecture. `up` pulls what is missing and never replaces an image that is there. `build` makes the same
+  images from the Containerfiles inside the program.
 
 ## 10. Known gaps
 
