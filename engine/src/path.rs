@@ -164,7 +164,8 @@ pub(crate) fn trace(
     if out.exit != 0 && !out.stderr.contains("unreachable") {
         return Err(EngineError(format!("cannot look from {}: {}", from.name, out.stderr.trim())));
     }
-    let (hops, reached) = read_trace(plan, ports, &from.name, &out.stdout, address);
+    let shared = holders(plan, &out.stdout, ask)?;
+    let (hops, reached) = read_trace(plan, ports, &from.name, &out.stdout, address, &shared);
     let mut path =
         Path { from: from.name.clone(), to: to.name.clone(), family, address, hops, reached, reason: None };
     if !reached {
@@ -173,7 +174,38 @@ pub(crate) fn trace(
     Ok(path)
 }
 
-fn read_trace(plan: &Plan, ports: &Ports, from: &str, text: &str, target: IpAddr) -> (Vec<Hop>, bool) {
+/// Who has the addresses in a trace that the plan gives to nobody: the one an address moves to, of
+/// several routers that share it.
+fn holders(plan: &Plan, text: &str, ask: &Ask) -> Result<HashMap<IpAddr, String>, EngineError> {
+    let mut out = HashMap::new();
+    let addresses = text.lines().skip(1).filter_map(|l| l.split_whitespace().nth(1)?.parse::<IpAddr>().ok());
+    for a in addresses.filter(|a| owner(plan, *a).is_none()) {
+        let near = |n: &&PlanNode| n.interfaces.iter().flat_map(|i| &i.addresses).any(|net| net.contains(&a));
+        for node in plan.nodes.iter().filter(near) {
+            let said = ask(&node.name, &["ip", "-j", "address", "show", "to", &a.to_string()])?;
+            let said: Value = serde_json::from_str(&said.stdout).unwrap_or_default();
+            // Those who stand by have it as well, on an interface that is down.
+            let has = |i: &Value| {
+                i["addr_info"].as_array().is_some_and(|a| !a.is_empty())
+                    && matches!(i["operstate"].as_str(), Some("UP" | "UNKNOWN"))
+            };
+            if said.as_array().is_some_and(|all| all.iter().any(has)) {
+                out.insert(a, node.name.clone());
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_trace(
+    plan: &Plan,
+    ports: &Ports,
+    from: &str,
+    text: &str,
+    target: IpAddr,
+    shared_addresses: &HashMap<IpAddr, String>,
+) -> (Vec<Hop>, bool) {
     let mut hops: Vec<Hop> = Vec::new();
     let mut at = Some(from.to_string());
     let mut reached = false;
@@ -181,7 +213,9 @@ fn read_trace(plan: &Plan, ports: &Ports, from: &str, text: &str, target: IpAddr
         let words: Vec<&str> = line.split_whitespace().collect();
         let address = words.get(1).and_then(|w| w.parse::<IpAddr>().ok());
         let refused = words.last().is_some_and(|w| w.starts_with('!'));
-        let node = address.and_then(|a| owner(plan, a)).map(|n| n.name.clone());
+        let node = address.and_then(|a| {
+            owner(plan, a).map(|n| n.name.clone()).or_else(|| shared_addresses.get(&a).cloned())
+        });
         if refused && node.as_deref() == Some(from) {
             // Its own kernel gave up. Nothing went anywhere.
             continue;
@@ -388,6 +422,25 @@ mod tests {
         };
         let (from, to) = (p.node("pc1").unwrap(), p.node("srv").unwrap());
         trace(&p, from, to, family, to.address(family).unwrap(), &Ports::new(), &ask).unwrap()
+    }
+
+    #[test]
+    fn a_shared_address_is_whoever_has_it_now() {
+        for (family, a) in [(Family::V4, "10.1.0.254"), (Family::V6, "2001:db8:1::fe")] {
+            let trace = format!("traceroute\n 1  {a}  0.1 ms\n 2  *\n");
+            let has = |state: &str| {
+                let text = format!(r#"[{{}},{{"operstate":"{state}","addr_info":[{{"local":"{a}"}}]}}]"#);
+                say(0, &text, "")
+            };
+            let question = format!("address show to {a}");
+            let first = |state| {
+                let path = look(family, say(0, &trace, ""), &[("r1", question.as_str(), has(state))]);
+                (path.hops[0].node.clone(), path.hops[0].link.clone())
+            };
+            assert_eq!(first("UP"), (Some("r1".into()), Some("left".into())));
+            assert_eq!(first("DOWN"), (None, None), "it only stands by");
+            assert_eq!(first("LOWERLAYERDOWN"), (None, None), "its cable is out");
+        }
     }
 
     fn address(node: &str, link: &str, family: Family) -> String {

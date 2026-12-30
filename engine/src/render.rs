@@ -311,10 +311,16 @@ impl Renderer<'_> {
             .flat_map(|i| i.addresses.iter().copied())
     }
 
-    /// Whether the engine's gateway would take an address the lab needs, or not fit at all.
+    /// Whether the engine's gateway would take an address the lab needs, or not fit at all. Routers
+    /// may share one that the plan gives to nobody, and which it knows only as a next hop.
     fn gateway_in_the_way(&self, net: &PlanNetwork) -> bool {
         let too_small = net.subnets.iter().any(|s| s.max_prefix_len() - s.prefix_len() < 2);
-        too_small || self.addresses_on(&net.name).any(|a| net.subnets.iter().any(|s| gateway(*s) == a.addr()))
+        let hops = self.plan.nodes.iter().flat_map(|n| &n.routes).filter_map(|r| match r.via {
+            Via::Address(a) => Some(a),
+            Via::Outside(_) => None,
+        });
+        let mut needed = self.addresses_on(&net.name).map(|a| a.addr()).chain(hops);
+        too_small || needed.any(|a| net.subnets.iter().any(|s| gateway(*s) == a))
     }
 
     fn addressing(&self, net: &PlanNetwork) -> Addressing {
@@ -766,6 +772,10 @@ mod tests {
             line(&l, &["exec t-b", addr]);
             assert!(!line(&l, &["create --name t-b"]).contains(",ip"), "the engine assigns nothing");
         }
+        // Two routers share an address, and only a host's way out tells.
+        let shared = pair("'10.0.0.0/24'", "['a','b']").replacen("a={", "a={gateway='10.0.0.254',", 1);
+        let l = lines(&shared, Flavor::Podman);
+        assert!(line(&l, &["network create"]).contains("--ipam-driver none"), "{l:#?}");
     }
 
     #[test]
