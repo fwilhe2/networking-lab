@@ -66,8 +66,11 @@ lab inspect "$file" r1 > /dev/null
 lab logs "$file" r1 > /dev/null
 
 # Someone stops a node by hand. The lab says so, and `up` starts it again.
-lab watch "$file" > "$dir/events" &
+# This is networking-lab watch without the function above: up to bash 5.2, stopping a function that
+# runs in the background leaves its program running.
+"$bin" watch "$file" > "$dir/events" &
 watcher=$!
+trap 'kill "$watcher" 2> /dev/null || true; lab down "$file" --yes' EXIT
 sleep 1
 "$ENGINE" stop sample-web > /dev/null
 lab status "$file" | grep -q "web: exited"
