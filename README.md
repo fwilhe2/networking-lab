@@ -29,8 +29,7 @@ r1         4 6       4 6
 pc2        4 6  4 6
 ```
 
-It is a command line program. The rules live in a library of their own, so that graphical interfaces can
-be added later.
+There is a command line program and a window for GNOME. The rules live in a library that both use.
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
 
@@ -55,6 +54,20 @@ The first `up` downloads the images the nodes run. They are Debian stable with n
 [FRR](https://frrouting.org) on routers, for amd64 and arm64. They are rebuilt every week for Debian's
 security updates; `podman pull ghcr.io/fwilhe2/networking-lab-router:trixie` (or `-base`) gets the newest.
 `networking-lab build` builds them on your machine instead, which takes a few minutes, and labs then use those.
+
+### The GNOME application
+
+It needs GTK 4.12 and libadwaita 1.5, with their development packages to build it: `gtk4-devel
+libadwaita-devel` on Fedora, `libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu.
+
+```sh
+cargo install --locked --path ui_gtk
+networking-lab-gtk examples/demo.toml
+```
+
+Drag from the dot on a node to pull a cable, press Start, and double-click a node for a terminal. Both
+programs work on the same files and the same labs, at the same time.
+[`doc/shells/gtk.md`](doc/shells/gtk.md) has the rest.
 
 ## Your first lab
 

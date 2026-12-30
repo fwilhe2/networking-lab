@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Networking Lab
+Comment=Draw a network and run it in containers
+Exec=networking-lab-gtk %f
+Icon=io.github.fwilhe2.NetworkingLab
+Terminal=false
+Categories=GNOME;GTK;Network;
+Keywords=network;router;IPv6;OSPF;podman;docker;lab;
+StartupNotify=true

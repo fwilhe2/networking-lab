@@ -150,7 +150,7 @@ impl Scene {
         let (low, high) = all.fold((first, first), |(l, h), p| {
             (at(l.x.min(p.x), l.y.min(p.y)), at(h.x.max(p.x), h.y.max(p.y)))
         });
-        Some((at(low.x - 110.0, low.y - 90.0), at(high.x + 110.0, high.y + 130.0)))
+        Some((at(low.x - 110.0, low.y - 130.0), at(high.x + 110.0, high.y + 100.0)))
     }
 
     /// Where a dragged node goes, and the lines it is on with others.

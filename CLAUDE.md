@@ -5,8 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A lab for computer networks: a topology in TOML becomes containers on podman or docker. Rust, one
-shared core with native shells after the `fwilhe2/editor` template. The command line is the only shell so
-far; graphical ones will follow, so everything is built as if they existed.
+shared core with native shells after the `fwilhe2/editor` template: the command line, and GNOME.
 
 ## Commands
 
@@ -26,6 +25,7 @@ podman, add `-- --test-threads=2`: podman serialises its work, and four labs at 
 core/     topology, planning, edits, undo, FRR config    no I/O, knows no engine
 engine/   plan → commands (render.rs, pure), running them, observing   no UI
 cli/      a shell
+ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 ```
 
 - **`core` does no I/O and names no engine.** What an engine cannot do is a diagnostic from
@@ -41,6 +41,8 @@ cli/      a shell
   reported, and only labelled objects are ever removed.
 - **IPv4 and IPv6 are equal.** Loop over `Family::ALL`. A feature that works for one is half done.
 - **Images are Debian stable, never Alpine**, and are data: nothing else in the code names one.
+- **`ui_gtk` is not a default member**, because it needs GTK to build. Name it: `-p networking-lab-gtk`.
+  Only `window.rs` and `inspector.rs` need a display; keep it so.
 
 ## Things that cost time
 
@@ -53,6 +55,8 @@ cli/      a shell
 - Podman adds IPv4 to a network created with only IPv6. Docker disables IPv6 on one with only IPv4.
 - An engine call can hang, and a child it leaves behind can hold the pipes open. `Engine::call` copes with
   both; go through it.
+- Podman needs the real session bus. A window tested under `dbus-run-session` cannot start a lab.
+- A process that follows the engine outlives a window that does not stop it.
 - FRR's daemons exit without `SYS_ADMIN`.
 - `nft` syntax and the like are only checked by the real-engine tests. Run them after changing `render.rs`.
 

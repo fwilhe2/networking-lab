@@ -5,8 +5,8 @@ was built from, after the shared-core template ([editor](https://github.com/fwil
 `doc/architecture.md`). Section 9 records how its questions were answered.
 
 **Built:** the core, podman and docker, static and OSPF routing, the base and router images, drift,
-events, and the command line (phases 0 to 2 below, without the client, server and LDAP images).
-**Not built:** every graphical shell, and phase 4.
+events, the command line (phases 0 to 2 below, without the client, server and LDAP images), and a GNOME
+shell (`doc/shells/gtk.md`). **Not built:** a terminal shell, and phase 4.
 
 Where the code departs from the proposal:
 

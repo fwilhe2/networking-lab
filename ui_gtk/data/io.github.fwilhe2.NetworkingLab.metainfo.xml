@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.fwilhe2.NetworkingLab</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Networking Lab</name>
+  <summary>Draw a network and run it in containers</summary>
+  <description>
+    <p>Pull cables between hosts and routers, press Start, and look inside. Each node is a container on
+    podman or docker with the usual networking tools, and IPv4 and IPv6 are equal citizens.</p>
+    <p>Every command the container engine runs is shown as you would type it.</p>
+  </description>
+  <developer id="io.github.fwilhe2">
+    <name>Florian Wilhelm</name>
+  </developer>
+  <launchable type="desktop-id">io.github.fwilhe2.NetworkingLab.desktop</launchable>
+  <url type="homepage">https://github.com/fwilhe2/networking-lab</url>
+  <url type="bugtracker">https://github.com/fwilhe2/networking-lab/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>

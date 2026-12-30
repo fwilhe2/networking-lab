@@ -43,6 +43,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: scripts/check.sh
 
+  gtk:
+    name: Check (GNOME)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev desktop-file-utils
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # No display is needed: the drawing is made on a picture, twice, and compared.
+      - run: cargo clippy -p networking-lab-gtk --all-targets --locked -- -D warnings
+      - run: cargo test -p networking-lab-gtk --locked
+      - run: desktop-file-validate ui_gtk/data/*.desktop
+
   engine:
     name: Labs on ${{ matrix.engine }}
     needs: check

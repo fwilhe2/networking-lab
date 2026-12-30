@@ -82,6 +82,8 @@ pub struct Ui {
     log: gtk::TextView,
     log_shown: gtk::Revealer,
     toast: RefCell<Option<adw::Toast>>,
+    /// The document an Undo in the toast is about. Undoing another would be a surprise.
+    toast_about: RefCell<Option<String>>,
 
     scene: RefCell<Scene>,
     camera: Cell<Camera>,
@@ -141,6 +143,7 @@ impl Ui {
     }
 
     fn show_toast(&self, toast: adw::Toast) {
+        self.toast_about.replace(None);
         if let Some(old) = self.toast.replace(Some(toast.clone())) {
             old.dismiss();
         }
@@ -150,6 +153,12 @@ impl Ui {
     /// Reads the document back after it changed.
     fn app_changed(&self) {
         let scene = Scene::new(&self.app);
+        if self.toast_about.borrow().as_ref().is_some_and(|t| *t != self.app.text()) {
+            self.toast_about.replace(None);
+            if let Some(old) = self.toast.take() {
+                old.dismiss();
+            }
+        }
         if !self.selected.borrow().as_ref().is_none_or(|s| scene.has(s)) {
             self.selected.replace(None);
         }
@@ -398,7 +407,7 @@ impl Ui {
         let size = self.size();
         let (x, y) = self.camera.get().screen(size, place);
         let from = self.camera.get();
-        let hidden = x < 60.0 || y < 60.0 || x > size.0 - 60.0 || y > size.1 - 110.0;
+        let hidden = x < 60.0 || y < 110.0 || x > size.0 - 60.0 || y > size.1 - 70.0;
         let to = if hidden { Camera::fit(size, self.scene.borrow().bounds()) } else { from };
         self.animate(320, adw::Easing::EaseOutBack, move |ui, t| {
             if hidden {
@@ -420,6 +429,7 @@ impl Ui {
             self.changed();
             let toast = adw::Toast::builder().title(format!("Removed {name}")).use_markup(false);
             self.show_toast(toast.button_label("Undo").action_name("win.undo").build());
+            self.toast_about.replace(Some(self.app.text()));
         }
     }
 
@@ -605,6 +615,8 @@ impl Ui {
         dialog.add_responses(&[("cancel", "_Cancel"), ("over", "Start _Over"), ("up", "Start _Missing")]);
         dialog.set_response_appearance("over", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("up", adw::ResponseAppearance::Suggested);
+        let runs = |n: &str| seen.node(n).is_some_and(|n| n.is_running());
+        dialog.set_response_enabled("up", self.app.plan().nodes.iter().any(|n| !runs(&n.name)));
         dialog.set_close_response("cancel");
         match dialog.choose_future(Some(&self.window)).await.as_str() {
             "over" => self.start_over(),
@@ -707,17 +719,18 @@ impl Ui {
         }
     }
 
+    fn show_last_line(&self) {
+        let buffer = self.log.buffer();
+        let end = buffer.create_mark(None, &buffer.end_iter(), false);
+        self.log.scroll_to_mark(&end, 0.0, true, 0.0, 1.0);
+        buffer.delete_mark(&end);
+    }
+
     fn heard(self: &Rc<Self>, news: News) {
         let line = |text: &str| {
             let buffer = self.log.buffer();
             buffer.insert(&mut buffer.end_iter(), text);
-            self.log.scroll_to_mark(
-                &buffer.create_mark(None, &buffer.end_iter(), false),
-                0.0,
-                true,
-                0.0,
-                1.0,
-            );
+            self.show_last_line();
         };
         match news {
             News::Runs(command) => self.now.set_text(&format!("$ {command}")),
@@ -941,7 +954,10 @@ impl Ui {
             Command::Up => self.start(),
             Command::Down => self.spawn(ui.stop()),
             Command::Check => self.check(),
-            Command::Log => self.log_shown.set_reveal_child(!self.log_shown.reveals_child()),
+            Command::Log => {
+                self.log_shown.set_reveal_child(!self.log_shown.reveals_child());
+                self.show_last_line();
+            }
             Command::Build => {
                 let build = async move {
                     let build = |l: &networking_lab_engine::Lab| {
@@ -1041,8 +1057,8 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
     let tools = gtk::Box::builder()
         .css_classes(["osd", "toolbar"])
         .halign(gtk::Align::Center)
-        .valign(gtk::Align::End)
-        .margin_bottom(18)
+        .valign(gtk::Align::Start)
+        .margin_top(14)
         .spacing(4)
         .build();
     let overlay = gtk::Overlay::builder().child(&area).build();
@@ -1131,7 +1147,7 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         .application(application)
         .default_width(1120)
         .default_height(720)
-        .width_request(360)
+        .width_request(560)
         .height_request(420)
         .content(&page)
         .build();
@@ -1166,6 +1182,7 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         log,
         log_shown,
         toast: RefCell::default(),
+        toast_about: RefCell::default(),
         camera: Cell::default(),
         fitting: Cell::new(true),
         selected: RefCell::default(),

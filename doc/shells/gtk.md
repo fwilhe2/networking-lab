@@ -25,20 +25,20 @@ Five promises, each of which can be checked:
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ Open  ↶ ↷              demo              [▶ Start]   ☰  ▯            │ header bar
+│ Open  ↶ ↷              demo                   [▶ Start]  ☰  ▯        │ header bar
 │                 Not running · podman                                 │
 ├───────────────────────────────────────────────────┬──────────────────┤
-│                                                   │ r1               │
-│    ┌──┐    10.0.1.0/24    ┌──┐                    │ Router           │
-│    │▭ │.2 ─────────────.1 │✛ │ ─────              │                  │
-│    └──┘   2001:db8:1::/64 └──┘                    │ Interfaces       │ inspector
-│    pc1                     r1                     │ eth0  10.0.1.1   │
-│                                                   │ eth1  10.0.2.1   │
-│             ┌───────────────────────┐             │                  │
-│             │ + Host  + Router  │ ⤢ │             │ Routes           │ floating tools
-│             └───────────────────────┘             │                  │
+│          ┌─────────────────────────────┐          │ r1               │
+│          │  Host   Router  │  −  ⤢  +  │          │ Not running      │ floating tools
+│          └─────────────────────────────┘          │ ( Terminal )  ⋮  │
+│                                                   │                  │
+│    ┌──┐       10.0.1.0/24        ┌──┐             │ Name        r1   │
+│    │▭ │.2 ─────────────────── .1 │✛ │ ───         │ Kind    Router   │ inspector
+│    └──┘::2  2001:db8:1::/64  ::1 └──┘             │                  │
+│    pc1                            r1              │ Interfaces       │
+│                                                   │ Routes           │
 ├───────────────────────────────────────────────────┴──────────────────┤
-│ ✓ podman start demo-r1                                            ⌃  │ commands
+│ $ podman start demo-r1                                            ⌃  │ commands
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -99,12 +99,23 @@ The shell adds no rule. What building it showed to be missing went below it:
 
 ## Steps
 
+1 to 3 are built, apart from what is listed under "Gaps".
+
 1. **Draw.** Open, save, every gesture above, inspector, undo, problems.
 2. **Run.** Start, stop, live state, commands as they run, differences from the drawing and applying
    them, terminal, logs, files, inspect.
 3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
-4. **Settle in.** Examples on the empty canvas, desktop file, icon, packages, Flatpak.
+4. **Settle in.** Packages and a Flatpak. The desktop file, the metainfo and the icon are in `ui_gtk/data`.
 5. **Terminal inside the window** (VTE), and logs that follow.
+
+## Gaps
+
+- Gateways, static routes and files cannot be edited in the window, and a lab cannot be renamed. Edit the
+  file; the window reads it again when it changes.
+- One thing is selected at a time.
+- The drawing uses libadwaita's blue, not the accent colour of the system.
+- The window is at least 560 pixels wide.
+- Images are pulled and built without progress in the window. It shows which command runs.
 
 ## Verification
 

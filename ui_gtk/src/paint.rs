@@ -33,6 +33,9 @@ pub struct Palette {
     accent: Rgb,
     host: Rgb,
     router: Rgb,
+    /// The kinds again, as lines on a pale tile.
+    host_line: Rgb,
+    router_line: Rgb,
     good: Rgb,
     bad: Rgb,
 }
@@ -51,6 +54,8 @@ impl Palette {
                 accent: rgb(0x78aeed),
                 host: rgb(0x2190a4),
                 router: rgb(0x3584e4),
+                host_line: rgb(0x7bdff4),
+                router_line: rgb(0x99c1f1),
                 good: rgb(0x78e9ab),
                 bad: rgb(0xff938c),
             }
@@ -66,6 +71,8 @@ impl Palette {
                 accent: rgb(0x3584e4),
                 host: rgb(0x2190a4),
                 router: rgb(0x3584e4),
+                host_line: rgb(0x2190a4),
+                router_line: rgb(0x3584e4),
                 good: rgb(0x007c3d),
                 bad: rgb(0xc30000),
             }
@@ -380,7 +387,12 @@ impl Pen<'_> {
             self.stroke(c.accent, 0.45, 2.0);
         }
         self.glyph(kind, p);
-        self.stroke(if running { rgb(0xffffff) } else { c.kind(kind) }, alpha, 2.4);
+        let line = match kind {
+            _ if running => rgb(0xffffff),
+            Kind::Host => c.host_line,
+            Kind::Router => c.router_line,
+        };
+        self.stroke(line, alpha, 2.4);
 
         if (hover || selected) && look.cable.is_none() {
             self.cr.arc(p.x + PORT.0, p.y + PORT.1, 8.0, 0.0, TAU);
