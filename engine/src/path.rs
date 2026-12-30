@@ -60,6 +60,8 @@ pub(crate) struct PortState {
     /// `forwarding`, `blocking` and so on, as the spanning tree protocol calls them.
     state: String,
     vlans: HashSet<u16>,
+    /// The VLAN of frames without a tag.
+    untagged: Option<u16>,
 }
 
 /// By switch and port.
@@ -79,11 +81,29 @@ pub(crate) fn ports(plan: &Plan, ask: &Ask) -> Ports {
             }
             for v in port["vlans"].as_array().into_iter().flatten() {
                 let first = v["vlan"].as_u64().unwrap_or(0) as u16;
+                if v["flags"].as_array().is_some_and(|f| f.iter().any(|f| f == "PVID")) {
+                    entry.untagged = Some(first);
+                }
                 entry.vlans.extend(first..=v["vlanEnd"].as_u64().map_or(first, |v| v as u16));
             }
         }
     }
     out
+}
+
+/// What is wrong when the switches at the ends of a cable disagree on whether a VLAN has a tag.
+fn differs(plan: &Plan, ports: &Ports, vlan: u16, switch: &PlanNode, port: &PlanInterface) -> Option<String> {
+    let bare = |s: &PlanNode, i: &PlanInterface| {
+        ports.get(&(s.name.clone(), i.name.clone())).map(|p| p.untagged == Some(vlan))
+    };
+    let mine = bare(switch, port)?;
+    let others = plan.nodes.iter().filter(|n| n.kind == Kind::Switch && n.name != switch.name);
+    let other = others
+        .filter_map(|o| Some((o, o.interface_on(&port.link)?)))
+        .find(|(o, i)| bare(o, i).is_some_and(|theirs| theirs != mine))?
+        .0;
+    let (with, without) = if mine { (other, switch) } else { (switch, other) };
+    Some(format!("on {}, VLAN {vlan} has a tag for {} and none for {}", port.link, with.name, without.name))
 }
 
 /// The switches between two nodes that hear each other, each with the link to it, and then the
@@ -99,6 +119,7 @@ fn through(
         i.tag.or(net.and_then(|n| n.port.as_ref()?.untagged))
     };
     let mut trouble = Vec::new();
+    let mut disagree = None;
     let mut seen = HashSet::from([from.link.as_str()]);
     let mut queue = VecDeque::from([(from.link.as_str(), Vec::new())]);
     while let Some((link, way)) = queue.pop_front() {
@@ -136,12 +157,19 @@ fn through(
             let Some(port) = switch.interface_on(link).filter(|i| open(switch, i)) else { continue };
             for next in switch.interfaces.iter().filter(|i| i.name != port.name) {
                 if !seen.contains(next.link.as_str()) && open(switch, next) {
+                    if let Some(other) = differs(plan, ports, vlan, switch, next) {
+                        disagree.get_or_insert(other);
+                        continue;
+                    }
                     seen.insert(&next.link);
                     let step = (link.to_string(), switch.name.clone());
                     queue.push_back((&next.link, [way.clone(), vec![step]].concat()));
                 }
             }
         }
+    }
+    if let Some(disagree) = disagree {
+        return Err(disagree);
     }
     let worst = trouble.into_iter().min_by_key(|(order, _)| *order);
     Err(worst.map_or_else(|| format!("no switch joins {} and {}", from.link, to.link), |(_, t)| t))
@@ -621,14 +649,21 @@ mod tests {
                 let state = |i: &PlanInterface| {
                     let usual =
                         if (node, i.link.as_str()) == ("sw2", "uplink2") { "blocking" } else { "forwarding" };
-                    let state = change(node, &i.link).filter(|c| *c != "no vlan").unwrap_or(usual);
+                    let state =
+                        change(node, &i.link).filter(|c| !["no vlan", "bare"].contains(c)).unwrap_or(usual);
                     format!(r#"{{"ifname":"{}","state":"{state}"}}"#, i.name)
                 };
                 let vlans = |i: &PlanInterface| {
                     let port = i.port.as_ref().unwrap();
                     let list = port.untagged.iter().chain(&port.tagged);
                     let list = list.filter(|_| change(node, &i.link) != Some("no vlan"));
-                    let list = list.map(|v| format!(r#"{{"vlan":{v}}}"#)).collect::<Vec<_>>().join(",");
+                    let bare =
+                        |v: u16| port.untagged == Some(v) || v == 10 && change(node, &i.link) == Some("bare");
+                    let list = list.map(|v| match bare(*v) {
+                        true => format!(r#"{{"vlan":{v},"flags":["PVID","Egress Untagged"]}}"#),
+                        false => format!(r#"{{"vlan":{v}}}"#),
+                    });
+                    let list = list.collect::<Vec<_>>().join(",");
                     format!(r#"{{"ifname":"{}","vlans":[{list}]}}"#, i.name)
                 };
                 let join = |f: &dyn Fn(&PlanInterface) -> String| {
@@ -684,6 +719,8 @@ mod tests {
         assert_eq!(no_vlan, "sw1 does not carry VLAN 10 on eth1, the port to uplink1");
         let pulled = lost(|_, link| link.starts_with("uplink").then_some("disabled"));
         assert_eq!(pulled, "sw1 is unplugged from uplink1");
+        let native = lost(|node, link| (node == "sw1" && link == "uplink1").then_some("bare"));
+        assert_eq!(native, "on uplink1, VLAN 10 has a tag for sw2 and none for sw1");
         let young = lost(|_, _| Some("learning"));
         assert_eq!(young, "eth3 of sw1 is learning, wait a few seconds");
     }
