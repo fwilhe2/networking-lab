@@ -11,6 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use serde::Serialize;
 
 use crate::topology::Family;
+use crate::web;
 
 /// The seven layers, from the bottom: name, and what each is for.
 pub const OSI: [(&str, &str); 7] = [
@@ -424,14 +425,25 @@ impl Packet {
         if udp && (from == 53 || to == 53) {
             return self.dns(data);
         }
-        if !udp && (20..=23).contains(&data[0]) && data.get(1) == Some(&3) {
-            let what = match data[0] {
-                20 | 21 => "agreeing on keys",
-                22 => "handshake",
-                _ => "encrypted data",
-            };
-            self.add(6, "TLS", what.into(), vec![("Says", what.into())]);
-            self.is(format!("TLS {what}"));
+        if !udp && let Some(says) = web::tls(data) {
+            self.add(6, "TLS", says.summary, says.fields);
+            self.is(says.title);
+            return Some(());
+        }
+        if !udp && let Some(says) = web::http2(data) {
+            self.add(7, "HTTP/2", says.summary, says.fields);
+            self.is(says.title);
+            return Some(());
+        }
+        if udp
+            && (from == 443 || to == 443)
+            && let Some(says) = web::quic(data)
+        {
+            self.add(4, "QUIC", says.summary, says.fields);
+            let inside = "inside QUIC, which does not work without it";
+            let hidden = "only the two ends can read it, so there is no layer 7 here";
+            self.add(6, "TLS", inside.into(), vec![("Inside", hidden.into())]);
+            self.is(says.title);
             return Some(());
         }
         let text = String::from_utf8_lossy(data);

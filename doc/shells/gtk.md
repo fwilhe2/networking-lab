@@ -76,6 +76,7 @@ Five promises, each of which can be checked:
 | look inside | double-click a running node for a terminal, or use its menu |
 | see which way packets go | Show Path… in a node's menu, or press P, then click another node |
 | watch packets | Packets above the drawing, or press W. Send a ping or fetch a page from the bar, or type any command in a terminal |
+| compare HTTP/1.1, 2 and 3 | "Compare HTTP/1.1, 2, 3" in the bar for packets. The panel has the three connections one below the other |
 | go through them | Space plays and pauses, comma and full stop go one hop back and on, and a packet in the list is shown again |
 | break the network | Unplug in the menu of a cable or in its inspector, and Plug In to mend it |
 | leave a terminal | `exit`, or Ctrl+Shift+L for the keyboard alone |
@@ -127,7 +128,7 @@ The shell adds no rule. What building it showed to be missing went below it:
 | `path_bar.rs` | the bar of a path: from where to where, and its lines in words |
 | `player.rs` | which packet is shown, and where on its way. No widget |
 | `packet_bar.rs` | the bar to send something, and the controls of the player |
-| `layers.rs` | the panel with the layers of a packet, and the list of packets |
+| `layers.rs` | the panel with the layers of a packet, the connections, and the list of packets |
 | `inspector.rs` | the panel for a node, a link or the lab |
 | `file_editor.rs` | the dialog for one file placed in a node |
 | `drawer.rs` | the commands, terminals and logs below the drawing |

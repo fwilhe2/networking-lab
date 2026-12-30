@@ -150,6 +150,13 @@ pub fn paths(paths: &[Path]) -> String {
     paths.iter().map(one).collect::<Vec<_>>().join("\n")
 }
 
+/// What belongs together, one below the other to compare.
+pub fn connections(journeys: &[Journey]) -> String {
+    let all = networking_lab_core::connections(journeys.iter().enumerate());
+    let rows: Vec<_> = all.iter().map(|c| vec![format!("  {}", c.title()), c.summary()]).collect();
+    if rows.is_empty() { String::new() } else { format!("\nConnections:\n{}", table(&rows)) }
+}
+
 /// One line for each packet, and with `layers` what it said on each link. Times count from `start`.
 pub fn journeys(journeys: &[Journey], start: u64, layers: bool) -> String {
     let ms = |at: u64| format!("{:.3} ms", at.saturating_sub(start) as f64 / 1000.0);

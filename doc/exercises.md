@@ -362,6 +362,25 @@ for the whole way and stay. The TTL goes down by one at each router, so that a p
 Everything above is none of a router's business. That is what the layers are: each has its own reach. In the
 window, press W and send it from there.
 
+### 16. The same page, three times
+
+```sh
+networking-lab packets my.toml pc1 curl -4 -sSk --http1.1 https://srv/
+networking-lab packets my.toml pc1 curl -4 -sSk --http2-prior-knowledge https://srv/
+networking-lab packets my.toml pc1 curl -4 -sSk --http3-only https://srv/
+networking-lab packets my.toml --layers pc1 curl -4 -sS --http2-prior-knowledge http://srv/
+```
+
+**Check:** the last lines name the connection. Which one has no TCP at all? How many round trips pass before
+curl can ask for the page?
+
+**Why:** TCP greets first, and then TLS greets again: two round trips. HTTP/3 uses QUIC, which does both at once
+over UDP. In a lab a round trip takes microseconds, so nobody notices. Over an ocean it is a tenth of a second
+each. HTTP/2 looks like HTTP/1.1 from outside, because the difference is within: one connection carries many
+requests at once, in numbered streams. The last command leaves the encryption out, so that you see the frames.
+The very first encrypted page takes longer, as srv makes its certificate then. `-k` accepts it, though nobody vouches
+for it. In the window, press W and choose "Compare HTTP/1.1, 2, 3".
+
 ## Build your own
 
 No commands, only what should be true at the end.

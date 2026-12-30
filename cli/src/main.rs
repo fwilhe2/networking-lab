@@ -735,7 +735,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 true => journeys.iter().for_each(|j| {
                     print(&(serde_json::to_string(j).expect("plain data") + "\n"));
                 }),
-                false => print(&report::journeys(journeys, start, *layers)),
+                false => {
+                    print(&report::journeys(journeys, start, *layers));
+                    // Only a command has an end, and with it whole connections.
+                    if node.is_some() {
+                        print(&report::connections(journeys));
+                    }
+                }
             });
         }
         Command::Watch { lab } => {

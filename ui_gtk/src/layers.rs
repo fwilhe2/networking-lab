@@ -11,7 +11,7 @@ use std::rc::Rc;
 use libadwaita as adw;
 use libadwaita::gtk;
 use networking_lab_core::packet::OSI;
-use networking_lab_core::{Hop, Journey};
+use networking_lab_core::{Hop, Journey, connections};
 
 use adw::prelude::*;
 
@@ -31,10 +31,13 @@ pub struct Layers {
     hop: gtk::Label,
     /// From the top: the application first.
     layers: Vec<Layer>,
+    connections: adw::PreferencesGroup,
+    connected: RefCell<Vec<adw::ActionRow>>,
     list: gtk::ListBox,
     listed: RefCell<Vec<usize>>,
     /// Being filled, which is not someone choosing.
     filling: Rc<Cell<bool>>,
+    chosen: Rc<dyn Fn(usize)>,
     pub housekeeping: adw::SwitchRow,
 }
 
@@ -91,6 +94,10 @@ impl Layers {
         let layers = layers.collect();
         page.append(&stack);
 
+        let connections = adw::PreferencesGroup::builder().title("Connections").visible(false).build();
+        connections.set_description(Some("What belongs together. Choose one to see how it begins"));
+        page.append(&connections);
+
         let packets = adw::PreferencesGroup::builder().title("Packets").build();
         packets.set_description(Some("In the order they set out. Choose one to see it again"));
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).build();
@@ -106,18 +113,34 @@ impl Layers {
             gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&page).build();
         let filling: Rc<Cell<bool>> = Rc::default();
         let quiet = filling.clone();
+        let chosen = Rc::new(chosen);
+        let choose = chosen.clone();
         list.connect_row_activated(move |_, row| {
             if !quiet.get()
                 && let Ok(journey) = row.widget_name().parse()
             {
-                chosen(journey);
+                choose(journey);
             }
         });
-        Layers { root, title, way, hop, layers, list, listed: RefCell::default(), filling, housekeeping }
+        Layers {
+            root,
+            title,
+            way,
+            hop,
+            layers,
+            connections,
+            connected: RefCell::default(),
+            chosen,
+            list,
+            listed: RefCell::default(),
+            filling,
+            housekeeping,
+        }
     }
 
     pub fn show(&self, player: &Player) {
         self.fill_list(player);
+        self.fill_connections(player);
         let Some(f) = player.flying() else {
             self.title.set_text("Packets");
             self.way.set_text("Every packet in the lab is shown here, layer by layer.");
@@ -137,6 +160,33 @@ impl Layers {
         for (l, osi) in self.layers.iter().zip((1..=7u8).rev()) {
             l.show(osi, hop);
         }
+    }
+
+    /// One below the other, which is how the versions of HTTP are compared.
+    fn fill_connections(&self, player: &Player) {
+        let all = connections(player.journeys());
+        let mut rows = self.connected.borrow_mut();
+        let keep = all.len().min(rows.len());
+        for row in rows.drain(keep..) {
+            self.connections.remove(&row);
+        }
+        for (n, c) in all.iter().enumerate() {
+            if n == rows.len() {
+                let row = adw::ActionRow::builder().use_markup(false).activatable(true).build();
+                let chosen = self.chosen.clone();
+                row.connect_activated(move |row| {
+                    if let Ok(journey) = row.widget_name().parse() {
+                        chosen(journey);
+                    }
+                });
+                self.connections.add(&row);
+                rows.push(row);
+            }
+            rows[n].set_title(&c.title());
+            rows[n].set_subtitle(&c.summary());
+            rows[n].set_widget_name(&c.first.to_string());
+        }
+        self.connections.set_visible(!all.is_empty());
     }
 
     fn fill_list(&self, player: &Player) {

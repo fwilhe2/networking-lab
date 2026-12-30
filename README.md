@@ -18,6 +18,7 @@ with Debian's own tools, routers that speak OSPF, a web server at the end.
 - **Run it** on podman or docker, with one button or one command. Rootless podman is enough.
 - **Look inside.** A terminal on every node: `ping`, `tcpdump`, `curl`, `nft`, and `vtysh` on routers.
 - **See the packets,** whatever sent them, layer by layer, and what each router changes on the way.
+- **Compare HTTP/1.1, 2 and 3:** the same page three times, over TCP and over UDP, and what each needs for it.
 - **Break it.** Pull a cable of the running lab, and watch the routers find another way, or see where a packet
   is lost and why.
 
@@ -58,7 +59,7 @@ $ networking-lab packets examples/demo.toml pc1 ping -c1 pc2
 ```
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
-**Want to practise?** [The exercises](doc/exercises.md) are fifteen things to break and mend.
+**Want to practise?** [The exercises](doc/exercises.md) are sixteen things to break and mend.
 
 ## Build and install
 

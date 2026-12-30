@@ -217,6 +217,20 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
             assert!(seen.iter().any(|s| s == want), "{want} is not in {seen:#?}");
         }
     }
+    let curl = ["curl", "-6", "-sSkm5"];
+    for (ask, wants) in [
+        (["--http2-prior-knowledge", "http://srv/"], ["pc1 r1 r3: HTTP/2 GET /", "srv r3 r1: HTTP/2 200 OK"]),
+        (["--http3-only", "https://srv/"], ["pc1 r1 r3: QUIC Initial", "srv r3 r1: QUIC data"]),
+    ] {
+        let seen = travels(&lab, &[&["pc1"], &curl[..], &ask].concat());
+        assert!(wants.iter().all(|w| seen.iter().any(|s| s == w)), "{wants:?} are not in {seen:#?}");
+        assert!(!seen.iter().any(|s| s.contains("TCP")) || ask[0].contains("http2"), "{seen:#?}");
+    }
+    let page =
+        [&["packets", lab.path(), "pc1"], &curl[..], &["--http2-prior-knowledge", "https://srv/"]].concat();
+    let text = lab.ok(&page);
+    assert!(text.contains("HTTP/2 · TLS · TCP") && text.contains("2 round trips"), "{text}");
+
     let text = lab.ok(&["packets", lab.path(), "pc1", "bash", "-c", "sleep 2; ping -c1 srv"]);
     assert!(text.trim_start().starts_with("0.000 ms"), "hidden greetings do not start the clock: {text}");
     // It ends on its own when nobody reads it any more, which a busy machine takes a moment for.

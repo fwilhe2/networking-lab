@@ -6,6 +6,7 @@
 pub mod app;
 pub mod caddy;
 pub mod command;
+pub mod connection;
 pub mod edit;
 pub mod frr;
 pub mod journey;
@@ -15,9 +16,11 @@ pub mod plan;
 pub mod probe;
 pub mod third_party;
 pub mod topology;
+pub mod web;
 
 pub use app::{App, Observer, Session};
 pub use command::{Command, Menu};
+pub use connection::{Connection, connections};
 pub use edit::{Edit, LinkChange, NodeChange};
 pub use journey::{Frame, Hop, Journey, Traffic};
 pub use packet::{Layer, Packet};
