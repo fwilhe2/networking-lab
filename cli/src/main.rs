@@ -98,8 +98,16 @@ enum Command {
     },
     /// Remove a node and its cables
     Remove { file: PathBuf, node: String },
-    /// Give a node another name
-    Rename { file: PathBuf, node: String, to: String },
+    /// Give a node another name, or the lab with --lab
+    Rename {
+        file: PathBuf,
+        #[arg(required_unless_present = "lab", requires = "to")]
+        node: Option<String>,
+        to: Option<String>,
+        /// Rename the lab. One that runs keeps its old name, so take it down first
+        #[arg(long, value_name = "NAME", conflicts_with = "node")]
+        lab: Option<String>,
+    },
     /// Change a node
     Set(SetArgs),
     /// Place a node on the canvas
@@ -453,8 +461,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             edit(cli, file, vec![Edit::AddNode { node: node.clone(), kind: (*kind).into() }])?;
         }
         Command::Remove { file, node } => edit(cli, file, vec![Edit::RemoveNode { node: node.clone() }])?,
-        Command::Rename { file, node, to } => {
-            edit(cli, file, vec![Edit::RenameNode { node: node.clone(), to: to.clone() }])?;
+        Command::Rename { file, node, to, lab } => {
+            let lab = lab.iter().map(|to| Edit::RenameLab { to: to.clone() });
+            let node =
+                node.iter().zip(to).map(|(n, to)| Edit::RenameNode { node: n.clone(), to: to.clone() });
+            edit(cli, file, lab.chain(node).collect())?;
         }
         Command::Set(a) => {
             let changes = node_changes(a)?.into_iter();

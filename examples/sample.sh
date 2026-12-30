@@ -16,7 +16,8 @@ rm -f "$file" "$dir/session"
 lab() { echo "+ networking-lab $*" >&2; "$bin" --session "$dir/session" "$@"; }
 
 lab commands > /dev/null
-lab new "$file" --name sample
+lab new "$file" --name draft
+lab rename "$file" --lab sample
 
 # An office behind a router, and a server behind another.
 lab add "$file" laptop

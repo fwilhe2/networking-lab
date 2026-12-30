@@ -15,6 +15,10 @@ use crate::topology::{Family, Kind, Link, ParseError, Position, Route, Routing, 
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
+    /// What already runs keeps its old name, and is another lab from then on.
+    RenameLab {
+        to: String,
+    },
     AddNode {
         node: String,
         kind: Kind,
@@ -113,6 +117,13 @@ struct Editor<'a> {
 impl Editor<'_> {
     fn run(&mut self, edit: &Edit) -> Result {
         match edit {
+            Edit::RenameLab { to } => {
+                let name = self.doc.get_mut("name").and_then(Item::as_value_mut);
+                let name = name.expect("a topology without a name does not open");
+                let decor = name.decor().clone();
+                *name = to.as_str().into();
+                *name.decor_mut() = decor;
+            }
             Edit::AddNode { node, kind } => {
                 self.vacant(node)?;
                 let mut spec = InlineTable::new();
@@ -124,10 +135,17 @@ impl Editor<'_> {
             Edit::SetNode { node, change } => {
                 self.known(node)?;
                 let nodes = self.table("nodes")?;
-                let Some(spec) = nodes.get_mut(node).and_then(Item::as_table_like_mut) else {
+                let Some(item) = nodes.get_mut(node) else {
+                    return fail(format!("no node called {node}"));
+                };
+                let Some(spec) = item.as_table_like_mut() else {
                     return fail(format!("node {node} is not written as a table"));
                 };
                 set_node(spec, change);
+                // The last entry had the space before the brace, and is not the last any more.
+                if let Some(inline) = item.as_inline_table_mut() {
+                    inline.fmt();
+                }
             }
             Edit::Connect { nodes, name, subnets, external } => {
                 for n in nodes {
@@ -508,6 +526,15 @@ mod tests {
     }
 
     #[test]
+    fn a_lab_gets_another_name_and_keeps_the_rest() {
+        let text = DEMO.replace("name = \"demo\"", "name = \"demo\"  # for the course");
+        let (after, t) = run(&text, &[Edit::RenameLab { to: s("course") }]);
+        assert_eq!(t.name, "course");
+        assert_eq!(after, text.replace("\"demo\"", "\"course\""));
+        assert!(apply(DEMO, &Edit::RenameLab { to: s("No Spaces") }).is_err());
+    }
+
+    #[test]
     fn attach_keeps_the_links_name_and_detach_undoes_it() {
         let attach =
             Edit::Attach { link: s("pc1-r1"), node: s("pc2"), addresses: vec!["10.0.1.9".parse().unwrap()] };
@@ -550,6 +577,15 @@ mod tests {
             ],
         );
         assert_eq!(t, DEMO.parse().unwrap());
+    }
+
+    #[test]
+    fn a_changed_node_is_written_as_a_person_would() {
+        let set = |change| Edit::SetNode { node: s("pc1"), change };
+        let (text, _) = run(DEMO, &[set(NodeChange::Families(vec![Family::V6]))]);
+        assert!(text.contains("\npc1 = { kind = \"host\", ip = \"ipv6\" }\n"), "{text}");
+        let (text, _) = run(&text, &[set(NodeChange::Families(Family::ALL.to_vec()))]);
+        assert_eq!(text, DEMO);
     }
 
     #[test]
