@@ -64,7 +64,7 @@ pub struct Ui {
     app: Arc<App>,
     runner: Runner,
 
-    window: adw::ApplicationWindow,
+    pub window: adw::ApplicationWindow,
     title: adw::WindowTitle,
     toasts: adw::ToastOverlay,
     banner: adw::Banner,
@@ -76,8 +76,10 @@ pub struct Ui {
     primary_content: adw::ButtonContent,
     side: adw::Bin,
     side_key: RefCell<String>,
+    side_about: RefCell<Option<Target>>,
     side_status: RefCell<gtk::Label>,
     pub name_entry: RefCell<Option<adw::EntryRow>>,
+    pub lab_name: RefCell<Option<adw::EntryRow>>,
     now: gtk::Label,
     spinner: gtk::Spinner,
     drawer: Rc<Drawer>,
@@ -249,6 +251,11 @@ impl Ui {
         }
         self.banner.set_revealed(!errors.is_empty() || differs > 0);
 
+        if let Some(row) = &*self.lab_name.borrow() {
+            // Its containers carry the name. Renamed, they would be left behind.
+            row.set_sensitive(!there && idle);
+            row.set_title(if there { "Name (stop the lab to change it)" } else { "Name" });
+        }
         self.empty.set_visible(nodes == 0);
         self.spinner.set_visible(!idle);
         self.spinner.set_spinning(!idle);
@@ -283,8 +290,29 @@ impl Ui {
             return;
         }
         self.name_entry.replace(None);
+        self.lab_name.replace(None);
         let (panel, status) = inspector::build(self, &scene, selected.as_ref());
+        // The same thing after an edit stays where it was being read, and typed in.
+        let before = self.side.child().and_downcast::<gtk::ScrolledWindow>();
+        let before = before.filter(|_| *self.side_about.borrow() == selected);
+        let typed_in = before.as_ref().and_then(|b| inspector::place_of_focus(b.upcast_ref()));
+        if let Some(at) = before.map(|b| b.vadjustment().value()).filter(|at| *at > 0.0) {
+            let left = Cell::new(Some(at));
+            panel.vadjustment().connect_changed(move |a| {
+                if a.upper() > a.page_size()
+                    && let Some(at) = left.take()
+                {
+                    // Not now: it is being laid out, and would show the top all the same.
+                    let a = a.clone();
+                    glib::idle_add_local_once(move || a.set_value(at));
+                }
+            });
+        }
+        self.side_about.replace(selected.clone());
         self.side.set_child(Some(&panel));
+        if let Some(place) = typed_in {
+            inspector::focus_at(panel.upcast_ref(), &place);
+        }
         self.side_status.replace(status);
         self.side_key.replace(key);
     }
@@ -1148,8 +1176,10 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         primary_content,
         side,
         side_key: RefCell::default(),
+        side_about: RefCell::default(),
         side_status: RefCell::default(),
         name_entry: RefCell::default(),
+        lab_name: RefCell::default(),
         now,
         spinner,
         drawer,

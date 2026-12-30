@@ -4,6 +4,7 @@
 
 mod args;
 mod drawer;
+mod file_editor;
 mod inspector;
 mod lab;
 mod menu;

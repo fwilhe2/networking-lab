@@ -5,17 +5,20 @@
 //! It is made anew when what it shows has changed, and left alone otherwise, so that nothing
 //! typed is lost because a container started.
 
+use std::net::IpAddr;
 use std::rc::Rc;
 
 use ipnet::IpNet;
 use libadwaita as adw;
 use libadwaita::gtk::{self, gio};
 use networking_lab_core::{
-    Command, Edit, Family, Kind, Level, LinkChange, LinkKind, NodeChange, Routing, default_image, topology,
+    Command, Edit, Family, Kind, Level, LinkChange, LinkKind, Node, NodeChange, PlanNode, Route, Routing,
+    Via, default_image, topology,
 };
 
 use adw::prelude::*;
 
+use crate::file_editor;
 use crate::menu::{self, Verb};
 use crate::scene::{Scene, Target};
 use crate::window::Ui;
@@ -27,7 +30,7 @@ pub fn key(scene: &Scene, selected: Option<&Target>) -> String {
 }
 
 /// The panel, and the line in it that says what the engine says.
-pub fn build(ui: &Rc<Ui>, scene: &Scene, selected: Option<&Target>) -> (gtk::Widget, gtk::Label) {
+pub fn build(ui: &Rc<Ui>, scene: &Scene, selected: Option<&Target>) -> (gtk::ScrolledWindow, gtk::Label) {
     let status = gtk::Label::builder().xalign(0.0).css_classes(["dim-label"]).wrap(true).build();
     let page = gtk::Box::new(gtk::Orientation::Vertical, 18);
     page.set_margin_top(18);
@@ -50,7 +53,38 @@ pub fn build(ui: &Rc<Ui>, scene: &Scene, selected: Option<&Target>) -> (gtk::Wid
     }
     let scroll =
         gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&page).build();
-    (scroll.upcast(), status)
+    (scroll, status)
+}
+
+fn children(of: &gtk::Widget) -> Vec<gtk::Widget> {
+    std::iter::successors(of.first_child(), |c| c.next_sibling()).collect()
+}
+
+/// The way to what has the keyboard, counted from the end at each step: what grows in a panel is a
+/// list, and the field that adds to it is its last row.
+pub fn place_of_focus(panel: &gtk::Widget) -> Option<Vec<usize>> {
+    let mut at = panel.root()?.focus()?;
+    let mut place = Vec::new();
+    while at != *panel {
+        place.push(std::iter::successors(at.next_sibling(), |c| c.next_sibling()).count());
+        at = at.parent()?;
+    }
+    place.reverse();
+    Some(place)
+}
+
+pub fn focus_at(panel: &gtk::Widget, place: &[usize]) {
+    let mut at = panel.clone();
+    for from_end in place {
+        let mut inside = children(&at);
+        if inside.is_empty() {
+            break;
+        }
+        at = inside.swap_remove(inside.len().saturating_sub(from_end + 1));
+    }
+    if !at.grab_focus() {
+        at.child_focus(gtk::DirectionType::TabForward);
+    }
 }
 
 fn group(page: &gtk::Box, title: &str) -> adw::PreferencesGroup {
@@ -167,14 +201,8 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
                 interfaces.add(&row);
             }
         }
-        if !plan.routes.is_empty() {
-            let routes = group(page, "Routes");
-            for r in &plan.routes {
-                let text = r.to_string();
-                let (to, via) = text.split_once(" via ").unwrap_or((&text, ""));
-                routes.add(&row(to, &format!("via {via}")));
-            }
-        }
+        routes(ui, spec, plan, page);
+        files(ui, spec, plan, page);
     }
 
     let more = group(page, "Container");
@@ -186,6 +214,100 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
         let image = (!to.is_empty() && to != usual).then(|| to.to_string());
         u.edit(vec![Edit::SetNode { node: name.clone(), change: NodeChange::Image(image) }]);
     }));
+}
+
+fn route_row(route: &str) -> adw::ActionRow {
+    let (to, via) = route.split_once(" via ").unwrap_or((route, ""));
+    row(to, &format!("via {via}"))
+}
+
+fn small_button(icon: &str, tip: &str, does: impl Fn() + 'static) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name(icon)
+        .tooltip_text(tip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    button.connect_clicked(move |_| does());
+    button
+}
+
+fn routes(ui: &Rc<Ui>, spec: &Node, plan: &PlanNode, page: &gtk::Box) {
+    let node = plan.name.clone();
+    let set = move |change: NodeChange| vec![Edit::SetNode { node: node.clone(), change }];
+    let routes = group(page, "Routes");
+    if spec.kind == Kind::Host {
+        routes.set_description(Some("Leave the gateway empty to have one found"));
+    }
+
+    let written = |r: &&networking_lab_core::PlanRoute| spec.routes.iter().any(|w| w.dest == r.dest);
+    let found: Vec<_> = plan.routes.iter().filter(|r| !written(r)).collect();
+    let gateways: Vec<_> = found
+        .iter()
+        .filter_map(|r| match r.via {
+            Via::Address(a) => Some(a.to_string()),
+            Via::Outside(_) => None,
+        })
+        .collect();
+    let (u, edit) = (ui.clone(), set.clone());
+    routes.add(&entry("Default gateway", &gateways.join(", "), move |text| match addresses(text) {
+        Ok(gateways) => {
+            u.edit(edit(NodeChange::Gateways(gateways)));
+        }
+        Err(e) => u.toast(&e),
+    }));
+    for r in found.iter().filter(|r| matches!(r.via, Via::Outside(_))) {
+        routes.add(&route_row(&r.to_string()));
+    }
+    for (i, r) in spec.routes.iter().enumerate() {
+        let row = route_row(&r.to_string());
+        let mut rest = spec.routes.clone();
+        rest.remove(i);
+        let (u, edits) = (ui.clone(), set(NodeChange::Routes(rest)));
+        row.add_suffix(&small_button("list-remove-symbolic", "Remove This Route", move || {
+            u.edit(edits.clone());
+        }));
+        routes.add(&row);
+    }
+    let (u, all) = (ui.clone(), spec.routes.clone());
+    let add = entry("Add a route", "", move |text| match text.parse::<Route>() {
+        Ok(route) => {
+            u.edit(set(NodeChange::Routes(all.iter().copied().chain([route]).collect())));
+        }
+        Err(e) => u.toast(&e),
+    });
+    add.set_tooltip_text(Some("Like 10.0.3.0/24 via 10.0.2.2, or 2001:db8:3::/64 via 2001:db8:2::2"));
+    routes.add(&add);
+}
+
+fn files(ui: &Rc<Ui>, spec: &Node, plan: &PlanNode, page: &gtk::Box) {
+    let node = plan.name.clone();
+    let files = group(page, "Files");
+    let (u, n) = (ui.clone(), node.clone());
+    let add = small_button("list-add-symbolic", "Place a File in the Node", move || {
+        file_editor::open(&u, &n, None);
+    });
+    files.set_header_suffix(Some(&add));
+    if plan.files.is_empty() {
+        files.set_description(Some("Placed in the node before it starts"));
+    }
+    for (path, content) in &plan.files {
+        let own = spec.files.contains_key(path);
+        let row = row(path, if own { "Yours" } else { "Generated. Change it to make it yours" });
+        row.set_subtitle_selectable(false);
+        row.set_activatable(true);
+        let (u, n, p, c) = (ui.clone(), node.clone(), path.clone(), content.clone());
+        row.connect_activated(move |_| file_editor::open(&u, &n, Some((&p, &c))));
+        if own {
+            let change = NodeChange::File { path: path.clone(), content: None };
+            let (u, edit) = (ui.clone(), Edit::SetNode { node: node.clone(), change });
+            row.add_suffix(&small_button("list-remove-symbolic", "Remove This File", move || {
+                u.edit(vec![edit.clone()]);
+            }));
+        }
+        row.add_suffix(&gtk::Image::from_icon_name("document-edit-symbolic"));
+        files.add(&row);
+    }
 }
 
 fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
@@ -216,29 +338,17 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
         let interface = scene.plan.node(&m.node).and_then(|n| n.interface_on(name));
         let now: Vec<_> = interface.iter().flat_map(|i| &i.addresses).map(|a| a.addr().to_string()).collect();
         let (u, l, n) = (ui.clone(), name.to_string(), m.node.clone());
-        let row = entry(&m.node, &now.join(", "), move |text| {
-            let read: Result<Vec<_>, String> =
-                words(text).map(|w| w.parse().map_err(|_| format!("{w} is not an address"))).collect();
-            match read {
-                Ok(addresses) => {
-                    let change = LinkChange::Addresses { node: n.clone(), addresses };
-                    u.edit(vec![Edit::SetLink { link: l.clone(), change }]);
-                }
-                Err(e) => u.toast(&e),
+        let row = entry(&m.node, &now.join(", "), move |text| match addresses(text) {
+            Ok(addresses) => {
+                let change = LinkChange::Addresses { node: n.clone(), addresses };
+                u.edit(vec![Edit::SetLink { link: l.clone(), change }]);
             }
+            Err(e) => u.toast(&e),
         });
-        let unplug = gtk::Button::builder()
-            .icon_name("list-remove-symbolic")
-            .tooltip_text(format!("Unplug {}", m.node))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let edit = Edit::Detach { link: name.to_string(), node: m.node.clone() };
-        let u = ui.clone();
-        unplug.connect_clicked(move |_| {
+        let (u, edit) = (ui.clone(), Edit::Detach { link: name.to_string(), node: m.node.clone() });
+        row.add_suffix(&small_button("list-remove-symbolic", &format!("Unplug {}", m.node), move || {
             u.edit(vec![edit.clone()]);
-        });
-        row.add_suffix(&unplug);
+        }));
         members.add(&row);
     }
 
@@ -247,6 +357,10 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
     let u = ui.clone();
     remove.connect_clicked(move |_| u.remove_selected());
     page.append(&remove);
+}
+
+fn addresses(text: &str) -> Result<Vec<IpAddr>, String> {
+    words(text).map(|w| w.parse().map_err(|_| format!("{w} is not an address"))).collect()
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -270,6 +384,14 @@ fn lab(ui: &Rc<Ui>, scene: &Scene, page: &gtk::Box) {
             problems.add(&row);
         }
     }
+    let (u, now) = (ui.clone(), scene.topology.name.clone());
+    let name = entry("Name", &now.clone(), move |to| {
+        if to != now {
+            u.edit(vec![Edit::RenameLab { to: to.to_string() }]);
+        }
+    });
+    group(page, "").add(&name);
+    ui.lab_name.replace(Some(name));
     if !scene.topology.nodes.is_empty() {
         let nodes = group(page, "Nodes");
         for (name, node) in &scene.topology.nodes {
