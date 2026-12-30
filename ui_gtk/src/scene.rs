@@ -339,6 +339,7 @@ mod tests {
             link: "pc1-r1".into(),
             mac,
             sent: None,
+            switch: false,
             at,
             length: bytes.len(),
             bytes: bytes.clone(),

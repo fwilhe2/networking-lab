@@ -25,10 +25,13 @@ pub const MAX_FRAMES: usize = 5000;
 pub struct Frame {
     pub node: String,
     pub link: String,
-    /// The interface's own MAC address, which tells what leaves from what arrives.
+    /// The interface's own MAC address, which tells what leaves from what arrives. Of a router
+    /// that shares an address with others, the shared one if the frame has it.
     pub mac: [u8; 6],
-    /// Set on a switch, which passes on the frames of others: whether it left there.
+    /// Whether it left there, where the MAC address cannot tell.
     pub sent: Option<bool>,
+    /// A switch, which passes on the frames of others.
+    pub switch: bool,
     /// Microseconds since 1970.
     pub at: u64,
     /// How long it was. `bytes` may be cut off.
@@ -43,7 +46,7 @@ impl Frame {
 
     /// A switch that does not know a device yet sends its frames everywhere. Others drop them.
     fn is_for_me(&self) -> bool {
-        self.sent.is_some()
+        self.switch
             || self.bytes.first().is_some_and(|b| b & 1 == 1)
             || self.bytes.get(..6) == Some(&self.mac)
     }
@@ -264,7 +267,7 @@ fn leave(out: &mut Vec<Journey>, f: &Frame, stranger: bool, outside: bool, anew:
                 && !h.packet.identity.is_empty()
                 && h.packet.identity == next.packet.identity
         })?;
-        let went = |h: &Hop| h.after == Some(at) && (h.link == f.link || f.sent.is_none());
+        let went = |h: &Hop| h.after == Some(at) && (h.link == f.link || !f.switch);
         (!j.hops.iter().any(went)).then_some(at)
     };
     let mut recent = out.iter_mut().rev().take_while(|j| f.at.saturating_sub(j.hops[0].at) < 2 * SAME);
@@ -339,6 +342,25 @@ mod tests {
     const R_RIGHT: [u8; 6] = [2, 0, 0, 0, 0, 3];
     const SRV: [u8; 6] = [2, 0, 0, 0, 0, 4];
 
+    #[test]
+    fn a_shared_mac_address_is_whoever_sends_with_it() {
+        const SHARED: [u8; 6] = [0, 0, 0x5e, 0, 1, 10];
+        let mut t = Traffic::default();
+        let says = [&[1, 0, 0x5e, 0, 0, 18][..], &SHARED, &[8, 0], &[0x45; 30]].concat();
+        let on = |node: &str, sent| Frame { sent: Some(sent), ..seen(node, "a", SHARED, 5, &says) };
+        // The one that stands by hears it, although the sender's address could be its own.
+        for f in [on("r2", false), on("r1", true), seen("pc", "a", PC, 5, &says)] {
+            t.add(f);
+        }
+        assert_eq!(t.journeys(|_| false).iter().map(Journey::way).collect::<Vec<_>>(), ["r1 → r2, pc"]);
+        // And what a host sends there arrives.
+        let ping = ping(PC, SHARED, 64, 1);
+        let mut t = Traffic::default();
+        t.add(seen("pc", "a", PC, 5, &ping));
+        t.add(Frame { sent: Some(false), ..seen("r1", "a", SHARED, 6, &ping) });
+        assert_eq!(t.journeys(|_| false).iter().map(Journey::way).collect::<Vec<_>>(), ["pc → r1"]);
+    }
+
     /// An echo request from 10.0.1.2 to 10.0.2.2.
     fn ping(from: [u8; 6], to: [u8; 6], ttl: u8, number: u8) -> Vec<u8> {
         let ip = [0x45, 0, 0, 28, 0, 1, 0x40, 0, ttl, 1, 0, 0, 10, 0, 1, 2, 10, 0, 2, 2];
@@ -347,7 +369,7 @@ mod tests {
 
     fn seen(node: &str, link: &str, mac: [u8; 6], at: u64, bytes: &[u8]) -> Frame {
         let (node, link, bytes) = (node.into(), link.into(), bytes.to_vec());
-        Frame { node, link, mac, sent: None, at, length: bytes.len(), bytes }
+        Frame { node, link, mac, sent: None, switch: false, at, length: bytes.len(), bytes }
     }
 
     fn journeys(frames: Vec<Frame>) -> Vec<Journey> {
@@ -446,7 +468,11 @@ mod tests {
 
     /// A frame at a port of a switch, which has nothing to do with its own MAC address.
     fn port(node: &str, link: &str, sent: bool, at: u64, bytes: &[u8]) -> Frame {
-        Frame { sent: Some(sent), ..seen(node, link, [2, 0, 0, 0, 1, link.len() as u8], at, bytes) }
+        Frame {
+            sent: Some(sent),
+            switch: true,
+            ..seen(node, link, [2, 0, 0, 0, 1, link.len() as u8], at, bytes)
+        }
     }
 
     /// The same in a VLAN, as it is on a trunk.

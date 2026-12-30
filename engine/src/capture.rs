@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,17 +62,28 @@ impl Drop for Capture {
 pub fn script(node: &PlanNode) -> String {
     // What a leg in a VLAN sees is on its cable too, with the tag.
     let names = cables(node).map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ");
-    // A switch passes on what others sent, so only the kernel can say which way it went.
-    let ways = if node.kind == Kind::Switch { "in out" } else { "inout" };
+    let ways = ways(node.kind).join(" ");
     format!(
         "command -v tcpdump > /dev/null || {{ echo 'has no tcpdump' >&2; exit 1; }}
 for i in {names}; do for way in {ways}; do
   echo \"$i:$way address $(cat /sys/class/net/$i/address)\"
+  ip -br link show type macvlan | while read -r name _ mac _; do
+    [ \"${{name#*@}}\" = $i ] && echo \"$i:$way shares $mac\"
+  done
   while :; do tcpdump -p -l -nn -tt -e -xx -s {KEPT} -Q $way -i $i 2>&1; sleep 0.5; done | sed -u \"s/^/$i:$way /\" &
 done; done
 cat > /dev/null
 kill 0"
     )
+}
+
+/// A switch passes on what others sent, and routers may share a MAC address. There only the
+/// kernel can say which way a frame went.
+fn ways(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Switch | Kind::Router => &["in", "out"],
+        _ => &["inout"],
+    }
 }
 
 fn cables(node: &PlanNode) -> impl Iterator<Item = &PlanInterface> {
@@ -87,6 +99,8 @@ pub fn start(
     let (ready, listening) = mpsc::channel();
     let mut capture = Capture { children: Vec::new() };
     let count = nodes.len();
+    // Until all listen, a packet would seem to come from nowhere.
+    let deaf = Arc::new(AtomicUsize::new(count));
     for (node, mut command) in nodes {
         let failed = |e: std::io::Error| EngineError(format!("cannot look into {}: {e}", node.name));
         let mut child = command
@@ -99,14 +113,17 @@ pub fn start(
         let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
         let trouble = child.stderr.take().expect("piped");
         capture.children.push((child, input));
-        let (tell, ready) = (tell.clone(), ready.clone());
+        let (tell, ready, deaf) = (tell.clone(), ready.clone(), deaf.clone());
         thread::spawn(move || {
             let mut reader = Reader::new(&node);
             for line in lines.map_while(|l| l.ok()) {
-                if let Some(frame) = reader.line(&line) {
+                if let Some(frame) = reader.line(&line)
+                    && (frame.bytes.is_empty() || deaf.load(Ordering::Relaxed) == 0)
+                {
                     tell(frame);
                 }
                 if reader.just_ready() {
+                    deaf.fetch_sub(1, Ordering::Relaxed);
                     let _ = ready.send(Ok(()));
                 }
             }
@@ -131,6 +148,8 @@ pub fn start(
 struct Interface {
     link: String,
     mac: [u8; 6],
+    /// Those that more than one router has, for an address they share.
+    shares: Vec<[u8; 6]>,
     sent: Option<bool>,
     listens: bool,
     /// When the frame being read came by, and how long it was.
@@ -139,26 +158,52 @@ struct Interface {
     bytes: Vec<u8>,
 }
 
+impl Interface {
+    /// What was read so far. Before the first frame that is only who it is.
+    fn frame(&mut self, node: &str, switch: bool) -> Frame {
+        let bytes = std::mem::take(&mut self.bytes);
+        let has = |mac: &&[u8; 6]| bytes.get(..6) == Some(*mac) || bytes.get(6..12) == Some(*mac);
+        Frame {
+            node: node.into(),
+            link: self.link.clone(),
+            mac: self.shares.iter().find(has).copied().unwrap_or(self.mac),
+            sent: self.sent,
+            switch,
+            at: std::mem::take(&mut self.at),
+            length: std::mem::take(&mut self.length),
+            bytes,
+        }
+    }
+}
+
+fn mac(text: &str) -> Option<[u8; 6]> {
+    let bytes: Option<Vec<u8>> = text.trim().split(':').map(|b| u8::from_str_radix(b, 16).ok()).collect();
+    bytes?.try_into().ok()
+}
+
 /// Puts frames together from the lines of one node, in which those of its interfaces mix.
 struct Reader {
     node: String,
+    switch: bool,
     interfaces: HashMap<String, Interface>,
     told: bool,
 }
 
 impl Reader {
     fn new(node: &PlanNode) -> Reader {
-        let ways: &[_] = match node.kind {
-            Kind::Switch => &[("in", Some(false)), ("out", Some(true))],
-            _ => &[("inout", None)],
-        };
         let interfaces = cables(node).flat_map(|i| {
-            ways.iter().map(|(way, sent)| {
-                let interface = Interface { link: i.link.clone(), sent: *sent, ..Interface::default() };
+            ways(node.kind).iter().map(|way| {
+                let sent = (*way != "inout").then_some(*way == "out");
+                let interface = Interface { link: i.link.clone(), sent, ..Interface::default() };
                 (format!("{}:{way}", i.name), interface)
             })
         });
-        Reader { node: node.name.clone(), interfaces: interfaces.collect(), told: false }
+        Reader {
+            node: node.name.clone(),
+            switch: node.kind == Kind::Switch,
+            interfaces: interfaces.collect(),
+            told: false,
+        }
     }
 
     /// Once, when all interfaces are listened to.
@@ -172,11 +217,10 @@ impl Reader {
         let (name, rest) = line.split_once(' ')?;
         let i = self.interfaces.get_mut(name)?;
         if let Some(address) = rest.strip_prefix("address ") {
-            for (to, from) in i.mac.iter_mut().zip(address.split(':')) {
-                *to = u8::from_str_radix(from, 16).ok()?;
-            }
-            let (node, link, mac) = (self.node.clone(), i.link.clone(), i.mac);
-            return Some(Frame { node, link, mac, sent: i.sent, at: 0, length: 0, bytes: Vec::new() });
+            i.mac = mac(address)?;
+            return Some(i.frame(&self.node, self.switch));
+        } else if let Some(address) = rest.strip_prefix("shares ") {
+            i.shares.push(mac(address)?);
         } else if rest.starts_with("listening on ") || rest.ends_with("is not up") {
             // Nothing passes a pulled cable, so there is nothing to miss.
             i.listens = true;
@@ -186,17 +230,7 @@ impl Reader {
             i.bytes.extend(bytes.map_while(|b| b.ok()));
             // There is no line that ends a frame, but the first one says how long it is.
             if i.length > 0 && i.bytes.len() >= i.length.min(KEPT) {
-                let frame = Frame {
-                    node: self.node.clone(),
-                    link: i.link.clone(),
-                    mac: i.mac,
-                    sent: i.sent,
-                    at: i.at,
-                    length: i.length,
-                    bytes: std::mem::take(&mut i.bytes),
-                };
-                i.length = 0;
-                return Some(frame);
+                return Some(i.frame(&self.node, self.switch));
             }
         } else {
             let (at, length) = heading(rest)?;
@@ -234,14 +268,14 @@ mod tests {
         let mut r = Reader::new(demo().node("r1").unwrap());
         let mut feed = |text: &str| text.lines().filter_map(|l| r.line(l)).collect::<Vec<_>>();
         let got = feed(
-            "eth0:inout address 02:00:00:00:00:01\n\
-             eth1:inout address 02:00:00:00:00:02\n\
-             eth0:inout tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\n\
-             eth0:inout 1798633433.918422 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 18: x length 4\n\
-             eth0:inout \t0x0000:  0001 0203 0405 0607 0809 0a0b 0c0d 0e0f\n\
-             eth1:inout 1798633433.000007 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 3: y\n\
-             eth1:inout \t0x0000:  ff00 01\n\
-             eth0:inout \t0x0010:  1011\n",
+            "eth0:in address 02:00:00:00:00:01\n\
+             eth1:in address 02:00:00:00:00:02\n\
+             eth0:in tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\n\
+             eth0:in 1798633433.918422 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 18: x length 4\n\
+             eth0:in \t0x0000:  0001 0203 0405 0607 0809 0a0b 0c0d 0e0f\n\
+             eth1:in 1798633433.000007 02:00:00:00:00:03 > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 3: y\n\
+             eth1:in \t0x0000:  ff00 01\n\
+             eth0:in \t0x0010:  1011\n",
         );
         let (hello, got): (Vec<_>, Vec<_>) = got.into_iter().partition(|f| f.bytes.is_empty());
         assert_eq!(
@@ -261,9 +295,11 @@ mod tests {
     #[test]
     fn a_node_is_ready_once_all_its_interfaces_are() {
         let mut r = Reader::new(demo().node("r1").unwrap());
-        r.line("eth0:inout listening on eth0, link-type EN10MB (Ethernet), snapshot length 600 bytes");
+        r.line("eth0:in listening on eth0, link-type EN10MB (Ethernet), snapshot length 600 bytes");
+        r.line("eth0:out listening on eth0");
+        r.line("eth1:out listening on eth1");
         assert!(!r.just_ready());
-        r.line("eth1:inout listening on eth1, link-type EN10MB (Ethernet), snapshot length 600 bytes");
+        r.line("eth1:in listening on eth1, link-type EN10MB (Ethernet), snapshot length 600 bytes");
         assert!(r.just_ready());
         assert!(!r.just_ready());
         let mut unplugged = Reader::new(demo().node("pc1").unwrap());
@@ -277,7 +313,7 @@ mod tests {
     #[test]
     fn a_switch_is_asked_which_way_a_frame_went_and_a_leg_is_not_asked_at_all() {
         let p = plan(&include_str!("../../examples/vlans.toml").parse().unwrap());
-        assert!(script(p.node("r1").unwrap()).contains("for i in eth0; do for way in inout;"));
+        assert!(script(p.node("r1").unwrap()).contains("for i in eth0; do for way in in out;"));
         let sw2 = p.node("sw2").unwrap();
         assert!(script(sw2).contains("for i in eth0 eth1 eth2 eth3; do for way in in out;"));
         let mut r = Reader::new(sw2);
@@ -307,7 +343,10 @@ mod tests {
         let mut traffic = Traffic::default();
         for part in include_str!("../tests/ring.capture").split("== ").skip(1) {
             let (node, lines) = part.split_once('\n').unwrap();
-            let mut reader = Reader::new(ring.node(node).unwrap());
+            let mut node = ring.node(node).unwrap().clone();
+            // Recorded when routers were asked for both ways at once, as hosts are.
+            node.kind = Kind::Host;
+            let mut reader = Reader::new(&node);
             lines
                 .lines()
                 .map(|l| l.split_once(' ').map_or(String::new(), |(i, rest)| format!("{i}:inout {rest}")))

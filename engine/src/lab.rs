@@ -1375,8 +1375,8 @@ mod tests {
         assert!(err.contains("cannot look into r1"), "{err}");
         let lines = |i: &str| {
             format!(
-                "{i}:inout address 02:00:00:00:00:01\n{i}:inout listening on {i}\n\
-                 {i}:inout 1.000002 x, length 3:\n{i}:inout \t0x0000:  0102 03\n"
+                "{i}:in address 02:00:00:00:00:01\n{i}:in listening on {i}\n{i}:out listening on {i}\n\
+                 {i}:in 1.000002 x, length 3:\n{i}:in \t0x0000:  0102 03\n"
             )
         };
         std::fs::write(dir.path().join("-i.exec"), lines("eth0") + &lines("eth1")).unwrap();
@@ -1384,7 +1384,11 @@ mod tests {
         let capture = l.packets(&demo(), move |f| send.send(f).unwrap()).unwrap();
         let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
         let frame = std::iter::repeat_with(next).find(|f| !f.bytes.is_empty()).unwrap();
-        assert_eq!((frame.node.as_str(), frame.link.as_str(), frame.at), ("r1", "pc1-r1", 1_000_002));
+        assert_eq!(
+            (frame.node.as_str(), frame.link.as_str(), frame.at),
+            ("r1", "r1-pc2", 1_000_002),
+            "r1 did not listen everywhere before that"
+        );
         drop(capture);
         put_r1(dir.path(), "exited", "x");
         let err = l.packets(&demo(), |_| {}).map(|_| ()).unwrap_err().to_string();

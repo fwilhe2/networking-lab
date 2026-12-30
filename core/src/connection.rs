@@ -142,7 +142,16 @@ mod tests {
         let ip = [&ip[..], &[10, 0, 0, from.1, 10, 0, 0, to.1]].concat();
         let bytes = [&to.0[..], &from.0, &[8, 0], &ip, &head, data].concat();
         let node = if asks { "pc" } else { "srv" };
-        Frame { node: node.into(), link: "a".into(), mac: from.0, sent: None, at, length: bytes.len(), bytes }
+        Frame {
+            node: node.into(),
+            link: "a".into(),
+            mac: from.0,
+            sent: None,
+            switch: false,
+            at,
+            length: bytes.len(),
+            bytes,
+        }
     }
 
     fn found(frames: Vec<Frame>) -> Vec<Connection> {

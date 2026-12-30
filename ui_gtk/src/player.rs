@@ -198,7 +198,16 @@ mod tests {
             let arp = [&[0, 1, 8, 0, 6, 4, 0, 1][..], &mac, &[10, 0, 0, 1], &[0; 6], &[10, 0, 0, *number]];
             let bytes = [&[0xff; 6][..], &mac, &kind, &arp.concat()].concat();
             let length = bytes.len();
-            t.add(Frame { node: "a".into(), link: "l".into(), mac, sent: None, at: *at, length, bytes });
+            t.add(Frame {
+                node: "a".into(),
+                link: "l".into(),
+                mac,
+                sent: None,
+                switch: false,
+                at: *at,
+                length,
+                bytes,
+            });
         }
         t.journeys(|_| false)
     }
@@ -240,7 +249,7 @@ mod tests {
         let bytes = [&[0xff; 6][..], &mac, &[8, 6], &arp].concat();
         let mut see = |node: &str, link: &str, sent, at| {
             let (node, link, bytes) = (node.into(), link.into(), bytes.clone());
-            t.add(Frame { node, link, mac, sent, at, length: bytes.len(), bytes });
+            t.add(Frame { node, link, mac, sent, switch: sent.is_some(), at, length: bytes.len(), bytes });
         };
         see("pc1", "a", None, 1);
         see("sw", "a", Some(false), 2);
