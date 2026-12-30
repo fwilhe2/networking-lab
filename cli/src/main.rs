@@ -11,16 +11,17 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ipnet::IpNet;
 use networking_lab_core::journey::MAX_FRAMES;
 use networking_lab_core::{
-    App, Command as Verb, Edit, Family, Journey, Kind, LinkChange, NodeChange, Plan, Position, Route,
+    App, Command as Verb, Dhcp, Edit, Family, Journey, Kind, LinkChange, NodeChange, Plan, Position, Route,
     Routing, Traffic, third_party,
 };
-use networking_lab_engine::{CommandObserver, Engine, Flavor, Lab, Record, drift, engine, render};
+use networking_lab_engine::{CommandObserver, Engine, Flavor, Lab, Record, asking, drift, engine, render};
 use serde_json::json;
 
 type Error = Box<dyn std::error::Error>;
@@ -74,6 +75,13 @@ impl From<KindArg> for Kind {
 enum RoutingArg {
     Static,
     Ospf,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DhcpArg {
+    Client,
+    Server,
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -303,6 +311,14 @@ struct SetArgs {
     priority: Option<u16>,
     #[arg(long, conflicts_with = "priority")]
     no_priority: bool,
+    /// Ask a router for the addresses, or be the router that hands them out
+    #[arg(long, value_enum)]
+    dhcp: Option<DhcpArg>,
+    /// A command for its shell once it is up. Replaces those there are
+    #[arg(long, value_name = "COMMAND")]
+    run: Vec<String>,
+    #[arg(long, conflicts_with = "run")]
+    no_run: bool,
 }
 
 fn main() -> ExitCode {
@@ -408,6 +424,16 @@ fn node_changes(a: &SetArgs) -> Result<Vec<NodeChange>> {
         out.push(NodeChange::File { path: path.into(), content: Some(content) });
     }
     out.extend(a.no_file.iter().map(|p| NodeChange::File { path: p.clone(), content: None }));
+    out.extend(a.dhcp.map(|d| {
+        NodeChange::Dhcp(match d {
+            DhcpArg::Client => Some(Dhcp::Client),
+            DhcpArg::Server => Some(Dhcp::Server),
+            DhcpArg::Off => None,
+        })
+    }));
+    if a.no_run || !a.run.is_empty() {
+        out.push(NodeChange::Run(a.run.clone()));
+    }
     if a.no_priority || a.priority.is_some() {
         out.push(NodeChange::Priority(a.priority));
     }
@@ -670,7 +696,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     lab.recreate(&plan, nodes)?;
                 }
             }
-            let seen = lab.observe()?;
+            let mut seen = lab.observe()?;
+            // Whoever asks for its addresses has them in a few seconds, or never.
+            let until = Instant::now() + Duration::from_secs(12);
+            while asking(&plan, &seen) && Instant::now() < until {
+                thread::sleep(Duration::from_millis(500));
+                seen = lab.observe()?;
+            }
             let drift = drift(&plan, &seen);
             if json {
                 print_json(&json!({ "lab": lab.name(), "engine": lab.engine().name(), "drift": drift }));
@@ -678,7 +710,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 eprintln!("\nLab {} is up on {}.", lab.name(), lab.engine().name());
             } else {
                 eprintln!(
-                    "\nLab {} is up on {}, but nodes that already ran were left as they are:",
+                    "\nLab {} is up on {}, but not all is as the topology says:",
                     lab.name(),
                     lab.engine().name()
                 );

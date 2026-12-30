@@ -13,7 +13,7 @@ use ipnet::IpNet;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::lan::{Lan, is_switch, is_switched, lans, subnet_written_on};
-use crate::topology::{Family, Kind, Link, ParseError, Position, Route, Routing, Topology, is_name};
+use crate::topology::{Dhcp, Family, Kind, Link, ParseError, Position, Route, Routing, Topology, is_name};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -87,6 +87,9 @@ pub enum NodeChange {
     },
     /// A switch's priority in the spanning tree. `None` leaves it to the switches.
     Priority(Option<u16>),
+    Dhcp(Option<Dhcp>),
+    /// Commands for when it is up, in order.
+    Run(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -473,6 +476,16 @@ fn set_node(spec: &mut dyn TableLike, change: &NodeChange) {
             put("routes", (!r.is_empty()).then(|| toml_edit::value(list)));
         }
         NodeChange::Priority(p) => put("priority", p.map(|p| toml_edit::value(i64::from(p)))),
+        NodeChange::Dhcp(d) => put(
+            "dhcp",
+            d.map(|d| {
+                string(match d {
+                    Dhcp::Client => "client",
+                    Dhcp::Server => "server",
+                })
+            }),
+        ),
+        NodeChange::Run(all) => put("run", (!all.is_empty()).then(|| one_or_many(all))),
         NodeChange::File { path, content } => {
             let mut empty = false;
             if let Some(files) = spec.get_mut("files").and_then(Item::as_table_like_mut) {
@@ -768,6 +781,8 @@ mod tests {
             DEMO,
             &[
                 set(NodeChange::Routing(Routing::Ospf)),
+                set(NodeChange::Dhcp(Some(Dhcp::Server))),
+                set(NodeChange::Run(vec![s("true"), s("echo 'a \"b\"'")])),
                 set(NodeChange::Image(Some(s("x:1")))),
                 set(NodeChange::Families(vec![Family::V6])),
                 set(NodeChange::Gateways(vec!["10.0.1.2".parse().unwrap()])),
@@ -776,6 +791,7 @@ mod tests {
             ],
         );
         let r = &t.nodes["r1"];
+        assert_eq!((r.dhcp, &r.run[1][..]), (Some(Dhcp::Server), "echo 'a \"b\"'"));
         assert_eq!(
             (r.routing, r.image.as_deref(), &r.families[..]),
             (Routing::Ospf, Some("x:1"), &[Family::V6][..])
@@ -786,6 +802,10 @@ mod tests {
             &[
                 set(NodeChange::Image(Some(s("x:1")))),
                 set(NodeChange::Image(None)),
+                set(NodeChange::Dhcp(Some(Dhcp::Server))),
+                set(NodeChange::Dhcp(None)),
+                set(NodeChange::Run(vec![s("true"), s("echo 'a \"b\"'")])),
+                set(NodeChange::Run(vec![])),
                 set(NodeChange::File { path: s("/etc/motd"), content: Some(s("x")) }),
                 set(NodeChange::File { path: s("/etc/motd"), content: None }),
                 set(NodeChange::Families(vec![Family::V4])),

@@ -12,8 +12,8 @@ use ipnet::IpNet;
 use serde::Serialize;
 
 use crate::lan::{Lan, is_switch, is_switched, lans};
-use crate::topology::{Family, Kind, Link, LinkKind, Routing, Topology, is_name};
-use crate::{caddy, frr};
+use crate::topology::{Dhcp, Family, Kind, Link, LinkKind, Routing, Topology, is_name};
+use crate::{caddy, dnsmasq, frr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -145,6 +145,11 @@ pub struct PlanNode {
     /// A switch's priority in the spanning tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<u16>,
+    /// A client has the planned addresses once it was given them, and its routes too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dhcp: Option<Dhcp>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub run: Vec<String>,
 }
 
 impl PlanNode {
@@ -312,7 +317,22 @@ fn validate(t: &Topology, lans: &[Lan]) -> Vec<Diagnostic> {
             if node.priority.is_some_and(|p| p % 4096 != 0) {
                 err(format!("{name}: a spanning tree priority is a multiple of 4096, from 0 to 61440"));
             }
-        } else if node.priority.is_some() {
+        }
+        match node.dhcp {
+            // A host learns its IPv6 router from the router itself, so another node could only
+            // give out half of what is needed.
+            Some(Dhcp::Server) if node.kind != Kind::Router => {
+                err(format!("{name}: only a router can hand out addresses"));
+            }
+            Some(Dhcp::Client) if !matches!(node.kind, Kind::Host | Kind::Server) => {
+                err(format!("{name}: a {} does not ask for its addresses", node.kind.id()));
+            }
+            Some(Dhcp::Client) if !node.gateways.is_empty() || !node.routes.is_empty() => {
+                err(format!("{name}: it is told its routes by whoever gives it its addresses"));
+            }
+            _ => {}
+        }
+        if node.kind != Kind::Switch && node.priority.is_some() {
             err(format!("{name}: only a switch has a spanning tree priority"));
         }
         for path in node.files.keys().filter(|p| !p.starts_with('/') || p.ends_with('/')) {
@@ -484,6 +504,18 @@ fn validate(t: &Topology, lans: &[Lan]) -> Vec<Diagnostic> {
             }
         }
     }
+    let dhcp = |n: &str, what| t.nodes.get(n).is_some_and(|n| n.dhcp == Some(what));
+    for lan in lans {
+        let on = || lan.places.iter().flat_map(|p| &t.links[p.link].members).map(|m| m.node.as_str());
+        if !on().any(|n| dhcp(n, Dhcp::Server)) {
+            out.extend(on().filter(|n| dhcp(n, Dhcp::Client)).map(|n| {
+                let title = lan.title(t);
+                Diagnostic::warning(format!(
+                    "{n} asks for an address, but no router on {title} hands them out"
+                ))
+            }));
+        }
+    }
     for name in t.nodes.keys().filter(|n| !t.links.iter().any(|l| l.has(n))) {
         out.push(Diagnostic::warning(format!("{name} is not connected to anything")));
     }
@@ -607,6 +639,9 @@ fn plan_node(
         let outside = || mine().map(link_of).find(|l| l.external);
         let via = if let Some(g) = written {
             Via::Address(g)
+        } else if node.dhcp == Some(Dhcp::Client) {
+            // It is told.
+            continue;
         } else if let Some(r) = (node.kind != Kind::Router).then(router).flatten() {
             Via::Address(r)
         } else if let Some(l) = outside() {
@@ -646,6 +681,9 @@ fn plan_node(
     if node.kind == Kind::Server && image.is_none() {
         files.insert(caddy::CONFIG.into(), caddy::file(name));
     }
+    if node.dhcp == Some(Dhcp::Server) {
+        files.insert(dnsmasq::CONFIG.into(), dhcp_file(t, lans, &interfaces, addresses));
+    }
     files.extend(node.files.clone());
     PlanNode {
         name: name.to_string(),
@@ -656,7 +694,27 @@ fn plan_node(
         masquerade,
         files,
         priority: node.priority,
+        dhcp: node.dhcp,
+        run: node.run.clone(),
     }
+}
+
+fn dhcp_file(t: &Topology, lans: &[Lan], interfaces: &[PlanInterface], addresses: &Addresses) -> String {
+    let mut subnets = Vec::new();
+    for i in interfaces {
+        let Some(lan) = lans.iter().find(|l| Some(&l.name) == i.lan.as_ref()) else { continue };
+        let mut clients = Vec::new();
+        for link in lan.places.iter().map(|p| &t.links[p.link]) {
+            for m in link.members.iter().filter(|m| t.nodes[&m.node].dhcp == Some(Dhcp::Client)) {
+                let place = (lan.name.clone(), link.name.clone(), m.node.clone());
+                clients.extend(addresses.get(&place).map(|a| (m.node.as_str(), a.clone())));
+            }
+        }
+        if !clients.is_empty() {
+            subnets.push(dnsmasq::Subnet { interface: &i.name, addresses: &i.addresses, clients });
+        }
+    }
+    dnsmasq::file(&subnets)
 }
 
 fn ospf_files(
@@ -860,6 +918,33 @@ mod tests {
                     [[links]]\nsubnet='10.0.0.0/24'\nmembers=['a','s']\n[[links]]\nmembers=['s','b']");
         let config = &p.node("b").unwrap().files["/etc/frr/frr.conf"];
         assert!(!config.contains("point-to-point") && !config.contains("passive"), "{config}");
+    }
+
+    #[test]
+    fn a_router_hands_out_what_is_planned_on_each_of_its_legs() {
+        let text = VLANS
+            .replace("staff1 = {}", "staff1 = { dhcp = \"client\" }")
+            .replace("guest2 = {}", "guest2 = { dhcp = \"client\", ip = \"ipv6\" }")
+            .replace("r1 = { kind = \"router\" }", "r1 = { kind = \"router\", dhcp = \"server\" }");
+        let p = ok(&text);
+        assert_eq!(p.diagnostics, []);
+        let config = &p.node("r1").unwrap().files[dnsmasq::CONFIG];
+        assert!(config.contains("interface=eth0.10\n") && config.contains("interface=eth0.20\n"), "{config}");
+        assert!(config.contains("dhcp-host=staff1,10.90.10.2,[2001:db8:910::2]\n"), "{config}");
+        assert!(config.contains("dhcp-host=guest2,[2001:db8:920::3]\n"), "{config}");
+        assert_eq!(addrs(&p, "staff1").len(), 2, "where it will be is known");
+        assert!(routes(&p, "staff1").is_empty(), "and its way out is not ours to set");
+
+        let alone = ok(&text.replace(", dhcp = \"server\"", ""));
+        assert!(messages(&alone).contains("staff1 asks for an address"), "{}", messages(&alone));
+        for (from, to, want) in [
+            ("guest1 = {}", "guest1 = { dhcp = \"server\" }", "only a router"),
+            ("priority = 4096", "dhcp = \"client\"", "a switch does not ask"),
+            ("staff1 = {", "staff1 = { gateway = \"10.90.10.9\",", "is told its routes"),
+        ] {
+            let p = plan_of(&text.replace(from, to));
+            assert!(messages(&p).contains(want), "{}", messages(&p));
+        }
     }
 
     #[test]

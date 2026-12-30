@@ -27,7 +27,7 @@ use std::net::IpAddr;
 
 use ipnet::IpNet;
 use networking_lab_core::{
-    Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Port, Via,
+    Dhcp, Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Port, Via,
 };
 
 pub const LABEL_LAB: &str = "io.github.fwilhe2.networking-lab.lab";
@@ -132,10 +132,15 @@ pub fn host_lines(plan: &Plan, node: &str) -> Vec<String> {
 
 /// An engine's own name server only knows who is on the same network. The file is mounted, so it
 /// can be written but not replaced.
-fn hosts_command(lines: Vec<String>) -> Vec<String> {
-    let script = format!(
+///
+/// A name server in the node has read the old one, and is told.
+fn hosts_command(lines: Vec<String>, name_server: bool) -> Vec<String> {
+    let mut script = format!(
         "others=$(grep -v '{HOSTS_MARK}$' /etc/hosts); printf '%s\\n' \"$others\" \"$@\" > /etc/hosts"
     );
+    if name_server {
+        script += "; pkill -HUP -x dnsmasq || true";
+    }
     [strings(&["sh", "-c", &script, "hosts"]), lines].concat()
 }
 
@@ -154,6 +159,35 @@ pub fn node_digest(node: &PlanNode) -> String {
 fn mac(lab: &str, node: &str, link: &str) -> String {
     let [.., a, b, c, d, e] = hash(&format!("{lab}/{node}/{link}")).to_be_bytes();
     format!("02:{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}")
+}
+
+/// Runs a program that an older image may not have, and says what to do then.
+fn daemon_command(program: &str, start: &str) -> Vec<String> {
+    let script = format!(
+        "command -v {program} > /dev/null || {{ echo 'this image has no {program}; \
+         `networking-lab build` makes one that has' >&2; exit 1; }}; {start}"
+    );
+    strings(&["sh", "-c", &script])
+}
+
+/// Hands out addresses, and answers for the names in `/etc/hosts`. What it says goes where the
+/// container's own output goes.
+fn dhcp_server_command() -> Vec<String> {
+    daemon_command("dnsmasq", "dnsmasq --test && { dnsmasq --keep-in-foreground > /proc/1/fd/1 2>&1 & }")
+}
+
+/// Asks for addresses until it gets them, and keeps them. It does not wait: whoever hands them
+/// out may not be there yet.
+fn dhcp_client_command(node: &PlanNode) -> Vec<String> {
+    let names: Vec<&str> =
+        node.interfaces.iter().filter(|i| !i.addresses.is_empty()).map(|i| i.name.as_str()).collect();
+    let speaks = |f| node.interfaces.iter().any(|i| i.address(f).is_some());
+    let only = match (speaks(Family::V4), speaks(Family::V6)) {
+        (true, false) => " -4",
+        (false, true) => " -6",
+        _ => "",
+    };
+    daemon_command("dhcpcd", &format!("dhcpcd -q -b{only} {}", names.join(" ")))
 }
 
 /// The bridge in a switch, which its ports belong to.
@@ -235,7 +269,10 @@ pub fn plug_steps(plan: &Plan, node: &PlanNode, link: &str, on: bool) -> Vec<Ste
             if i.tag.is_some() {
                 commands.push(strings(&["ip", "link", "set", &i.name, "up"]));
             }
-            commands.extend(i.addresses.iter().map(|a| address_command("replace", *a, &i.name)));
+            // A client notices by itself, and asks again.
+            if node.dhcp != Some(Dhcp::Client) {
+                commands.extend(i.addresses.iter().map(|a| address_command("replace", *a, &i.name)));
+            }
         }
         let through = |r: &&PlanRoute| match &r.via {
             Via::Address(a) => all().flat_map(|i| &i.addresses).any(|n| n.contains(a)),
@@ -415,9 +452,11 @@ impl Renderer<'_> {
                 let add = [strings(&add), vec![tag.to_string()]].concat();
                 configure.push((add, format!("a leg in VLAN {tag}")));
                 configure.push((strings(&["ip", "link", "set", &i.name, "up"]), format!("{} is on", i.name)));
+                let given = node.dhcp == Some(Dhcp::Client);
                 configure.extend(
                     i.addresses
                         .iter()
+                        .filter(|_| !given)
                         .map(|a| (address_command("replace", *a, &i.name), format!("{} is {a}", i.name))),
                 );
                 continue;
@@ -460,14 +499,29 @@ impl Renderer<'_> {
             }
             configure.push((vec!["nft".into(), table], "NAT towards the outside".into()));
         }
+        match node.dhcp {
+            Some(Dhcp::Server) => {
+                configure.push((dhcp_server_command(), "hands out addresses, and answers for names".into()));
+            }
+            Some(Dhcp::Client) => {
+                configure.push((dhcp_client_command(node), "asks for its addresses".into()))
+            }
+            None => {}
+        }
         for (command, why) in configure {
             let args = [strings(&["exec", &c]), command].concat();
             self.step(args, format!("{}: {why}", node.name), Role::Configure(c.clone()));
         }
         let lines = host_lines(self.plan, &node.name);
         if !lines.is_empty() {
-            let args = [strings(&["exec", &c]), hosts_command(lines)].concat();
-            self.step(args, format!("{}: the names of the others", node.name), Role::Names(c));
+            let command = hosts_command(lines, node.dhcp == Some(Dhcp::Server));
+            let args = [strings(&["exec", &c]), command].concat();
+            self.step(args, format!("{}: the names of the others", node.name), Role::Names(c.clone()));
+        }
+        // Last, so that they find everything in its place.
+        for command in &node.run {
+            let args = strings(&["exec", &c, "sh", "-c", command]);
+            self.step(args, format!("{}: yours", node.name), Role::Configure(c.clone()));
         }
     }
 
@@ -482,10 +536,14 @@ impl Renderer<'_> {
         if let Some(port) = &i.port {
             return (Vec::new(), vec![(port_command(&i.name, port), format!("{} is {port}", i.name))]);
         }
+        let flush = strings(&["ip", "addr", "flush", "dev", &i.name, "scope", "global"]);
+        let client = node.dhcp == Some(Dhcp::Client);
+        if self.addressing(net) == Addressing::Lab && client {
+            return (Vec::new(), vec![(flush, format!("{} starts without an address", i.name))]);
+        }
         if self.addressing(net) == Addressing::Lab {
             let mut first = Vec::new();
             if self.flavor == Flavor::Docker {
-                let flush = strings(&["ip", "addr", "flush", "dev", &i.name, "scope", "global"]);
                 first.push((flush, format!("{} drops the address docker insists on", i.name)));
             }
             let add = i.addresses.iter().map(|a| (ip("replace", *a), format!("{} is {a}", i.name)));
@@ -508,6 +566,10 @@ impl Renderer<'_> {
                     format!("speaks no {family}, but the engine insists on an address"),
                 ));
             }
+        }
+        if client {
+            // The engine gives it some all the same, so they are ones that nobody else has.
+            after = vec![(flush, format!("{} starts without an address", i.name))];
         }
         (ask, after)
     }
@@ -805,6 +867,31 @@ mod tests {
         assert!(add < at("exec vlans-r1 ip addr replace 10.90.10.1/24 dev eth0.10"));
         let create = line(&l, &["create --name vlans-r1"]);
         assert_eq!(create.matches("--network").count(), 1, "one cable: {create}");
+    }
+
+    const DHCP: &str = "name='t'\n[nodes]\nr={kind='router',dhcp='server',run='ip link add x type dummy'}\n\
+        a={dhcp='client'}\nb={dhcp='client',ip='ipv6'}\n\
+        [[links]]\nname='l'\nsubnet=['10.0.0.0/24','2001:db8::/64']\nmembers=['r','a','b']";
+
+    #[test]
+    fn a_client_is_given_nothing_and_asks() {
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let l = lines(DHCP, flavor);
+            let at =
+                |has: &str| l.iter().position(|l| l.contains(has)).unwrap_or_else(|| panic!("{has}\n{l:#?}"));
+            assert!(at("exec t-a ip addr flush dev eth0") < at("dhcpcd -q -b eth0"));
+            assert!(line(&l, &["exec t-b", "dhcpcd"]).contains("dhcpcd -q -b -6 eth0"));
+            assert!(
+                !l.iter()
+                    .any(|l| l.contains("exec t-a") && (l.contains("addr replace") || l.contains("route")))
+            );
+            line(&l, &["exec t-r", "/etc/hosts", "pkill -HUP -x dnsmasq"]);
+            // What a person wants done comes when everything else is.
+            assert_eq!(at("ip link add x type dummy"), at("exec t-r sh -c others=") + 1);
+        }
+        let p = plan(&DHCP.parse().unwrap());
+        let on = plug_steps(&p, p.node("a").unwrap(), "l", true);
+        assert_eq!(on.len(), 1, "{on:?}");
     }
 
     #[test]

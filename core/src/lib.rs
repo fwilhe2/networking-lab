@@ -7,6 +7,7 @@ pub mod app;
 pub mod caddy;
 pub mod command;
 pub mod connection;
+pub mod dnsmasq;
 pub mod edit;
 pub mod frr;
 pub mod journey;
@@ -30,5 +31,5 @@ pub use plan::{
 };
 pub use probe::Probe;
 pub use topology::{
-    Family, Kind, Link, LinkKind, Member, Node, ParseError, Position, Route, Routing, Topology,
+    Dhcp, Family, Kind, Link, LinkKind, Member, Node, ParseError, Position, Route, Routing, Topology,
 };

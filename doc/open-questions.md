@@ -35,7 +35,7 @@ file: its answer goes where it belongs. Older questions are in [design.md](desig
 
 ## What next
 
-9. **Which comes first?** More kinds of device (a proxy, DNS, DHCP, LDAP), larger networks that look real, or
+9. **Which comes first?** More kinds of device (a proxy, LDAP), larger networks that look real, or
    the views of the network's state in [shells/gtk.md](shells/gtk.md)? Larger networks need nothing new and
    teach the most, so they are the suggestion.
 10. **Where would Envoy come from?** It is not in Debian. HAProxy and nginx are.

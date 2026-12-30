@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
-use networking_lab_core::{Family, Frame, Kind, Plan, PlanNode, Port, default_image};
+use networking_lab_core::{Dhcp, Family, Frame, Kind, Plan, PlanNode, Port, default_image};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -714,11 +714,25 @@ pub fn closed(plan: &Plan, seen: &Seen) -> BTreeSet<(String, String)> {
     in_state(plan, seen, |i| i.up && i.state.as_deref() == Some("blocking"))
 }
 
-/// Whether a switch has not yet decided what to do with a port. It takes seconds, and nobody
-/// says when it is done.
-pub fn settles(seen: &Seen) -> bool {
+/// Whether a node that asks for its addresses has not been given them all yet.
+pub fn asking(plan: &Plan, seen: &Seen) -> bool {
+    let waits = |node: &PlanNode| {
+        let runs = seen.node(&node.name).filter(|n| n.is_running());
+        let there = runs.and_then(|n| n.interfaces.as_ref());
+        node.interfaces.iter().any(|i| {
+            let is = there.into_iter().flatten().find(|s| s.name == i.name && s.up);
+            is.is_some_and(|s| i.addresses.iter().any(|a| !s.addresses.iter().any(|b| b.addr() == a.addr())))
+        })
+    };
+    plan.nodes.iter().filter(|n| n.dhcp == Some(Dhcp::Client)).any(waits)
+}
+
+/// Whether something still changes by itself: a switch decides what to do with a port, or a node
+/// asks for its addresses. It takes seconds, and nobody says when it is done.
+pub fn settles(plan: &Plan, seen: &Seen) -> bool {
     let young = |i: &SeenInterface| matches!(i.state.as_deref(), Some("listening" | "learning"));
-    seen.nodes.iter().filter(|n| n.is_running()).flat_map(|n| n.interfaces.iter().flatten()).any(young)
+    asking(plan, seen)
+        || seen.nodes.iter().filter(|n| n.is_running()).flat_map(|n| n.interfaces.iter().flatten()).any(young)
 }
 
 /// The ends that are pulled out: a link and a node on it.
@@ -814,8 +828,15 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
             for family in Family::ALL {
                 let there: Vec<_> = has.iter().filter(|a| Family::of_net(**a) == family).collect();
                 let list = there.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" and ");
+                let client = node.dhcp == Some(Dhcp::Client);
                 match i.address(family) {
                     Some(a) if there.contains(&&a) => {}
+                    // DHCPv6 gives one address and says nothing of the subnet, which the router
+                    // announces.
+                    Some(a) if client && there.iter().any(|t| t.addr() == a.addr()) => {}
+                    Some(a) if client && there.is_empty() => {
+                        say(what, format!("{} was not given {a} yet", i.name));
+                    }
                     Some(a) if there.is_empty() => say(what, format!("{} lost its address {a}", i.name)),
                     Some(a) => say(what, format!("{} has {list}, the plan says {a}", i.name)),
                     None if there.is_empty() => {}
@@ -960,7 +981,7 @@ mod tests {
             let seen = l.observe().unwrap();
             let want: BTreeSet<_> =
                 shut.then(|| ("sw-b".to_string(), "sw".to_string())).into_iter().collect();
-            assert_eq!((closed(&p, &seen), settles(&seen)), (want, young), "{state}");
+            assert_eq!((closed(&p, &seen), settles(&p, &seen)), (want, young), "{state}");
         }
     }
 
@@ -1022,6 +1043,29 @@ mod tests {
         let text = drift_text(&p, &l.observe().unwrap());
         assert!(text.contains("r1: exited (137)"), "{text}");
         assert!(text.contains("r1: the topology has changed since it was made"), "{text}");
+    }
+
+    #[test]
+    fn who_asks_for_an_address_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let mut seen = lab(dir.path()).observe().unwrap();
+        let p = plan(
+            &"name='demo'\n[nodes]\ngw={kind='router',dhcp='server'}\nr1={dhcp='client'}\n\
+              [[links]]\nsubnet=['10.0.1.0/24','2001:db8:1::/64']\nmembers=['gw','r1']"
+                .parse()
+                .unwrap(),
+        );
+        let mut given = |addresses: &[&str]| {
+            let all = seen.nodes[0].interfaces.as_mut().unwrap();
+            all.truncate(1);
+            all[0].addresses = addresses.iter().map(|a| a.parse().unwrap()).collect();
+            (asking(&p, &seen), settles(&p, &seen), drift_text(&p, &seen))
+        };
+        let (asks, settles, text) = given(&["10.0.1.2/24"]);
+        assert!(asks && settles && text.contains("eth0 was not given 2001:db8:1::2/64 yet"), "{text}");
+        let (asks, settles, text) = given(&["10.0.1.2/24", "2001:db8:1::2/128"]);
+        assert!(!asks && !settles && !text.contains("eth0"), "{text}");
     }
 
     #[test]

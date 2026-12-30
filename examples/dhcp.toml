@@ -1,0 +1,49 @@
+# Hosts that know nothing when they start, and a router that tells them.
+#
+# r1 hands out addresses in two VLANs, and answers for names. A host asks with DHCP. For IPv6 it
+# listens to the router's announcements as well, for those say where the way out is.
+#
+#     networking-lab exec examples/dhcp.toml pc1 ip address
+#     networking-lab logs examples/dhcp.toml r1
+#     networking-lab packets examples/dhcp.toml pc1 sh -c "dhcpcd -k eth0; sleep 1; dhcpcd -q -w eth0"
+name = "dhcp"
+
+[nodes]
+r1 = { kind = "router", dhcp = "server" }
+sw1 = { kind = "switch" }
+pc1 = { dhcp = "client" }
+pc2 = { dhcp = "client" }
+phone = { dhcp = "client" }
+# A printer that everyone has to find keeps an address of its own.
+printer = {}
+
+[[links]]
+name = "trunk"
+vlans = [10, 20]
+members = ["r1", "sw1"]
+
+[[links]]
+vlan = 10
+subnet = ["10.91.10.0/24", "2001:db8:a10::/64"]
+members = ["sw1", "pc1"]
+
+[[links]]
+vlan = 10
+members = ["sw1", "pc2"]
+
+[[links]]
+vlan = 10
+members = { sw1 = [], printer = ["10.91.10.200", "2001:db8:a10::200"] }
+
+[[links]]
+vlan = 20
+subnet = ["10.91.20.0/24", "2001:db8:a20::/64"]
+members = ["sw1", "phone"]
+
+[layout]
+r1 = { x = 0, y = 0 }
+sw1 = { x = 0, y = 200 }
+pc1 = { x = -300, y = 400 }
+pc2 = { x = -100, y = 400 }
+printer = { x = 100, y = 400 }
+phone = { x = 300, y = 400 }

@@ -141,6 +141,8 @@ pub struct Ui {
     /// Someone is asking the engine now, and whether to ask again after.
     looking: Cell<bool>,
     look_again: Cell<bool>,
+    /// How often in a row it looked and saw nothing new.
+    in_vain: Cell<u32>,
 
     file: RefCell<Option<PathBuf>>,
     /// What the file held when it was last read or written.
@@ -654,8 +656,11 @@ impl Ui {
                 ui.words.replace(words.collect());
                 ui.unplugged.replace(seen.iter().flat_map(|s| unplugged(&ui.app.plan(), s)).collect());
                 ui.closed.replace(seen.iter().flat_map(|s| closed(&ui.app.plan(), s)).collect());
-                if seen.as_ref().is_some_and(settles) {
-                    // The engine says nothing when a switch opens a port, so it is asked.
+                let new = *ui.seen.borrow() != seen;
+                ui.in_vain.set(if new { 0 } else { ui.in_vain.get() + 1 });
+                if ui.in_vain.get() < 30 && seen.as_ref().is_some_and(|s| settles(&ui.app.plan(), s)) {
+                    // The engine says nothing when a switch opens a port or a node gets its
+                    // address, so it is asked. Not for ever: perhaps nobody hands them out.
                     let ui = Rc::downgrade(&ui);
                     glib::timeout_add_seconds_local_once(1, move || {
                         ui.upgrade().inspect(|ui| ui.look());
@@ -1598,6 +1603,7 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         busy: RefCell::default(),
         looking: Cell::default(),
         look_again: Cell::default(),
+        in_vain: Cell::default(),
         file: RefCell::default(),
         disk: RefCell::default(),
         monitor: RefCell::default(),

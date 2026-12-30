@@ -21,6 +21,8 @@ RUN apt-get update \
       bind9-dnsutils \
       # filtering and tunnels
       nftables iptables wireguard-tools \
+      # asking for an address
+      dhcpcd-base \
       # basics
       procps less vim-tiny nano openssh-client ca-certificates bash-completion \
  && rm -rf /var/lib/apt/lists/*

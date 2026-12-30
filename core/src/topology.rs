@@ -99,6 +99,16 @@ pub enum Routing {
     Ospf,
 }
 
+/// A node's part in handing out addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dhcp {
+    /// Asks for its addresses.
+    Client,
+    /// Gives them out, on every subnet it has clients on.
+    Server,
+}
+
 /// Cable and segment stay separate although engines draw both as a network: a backend that
 /// owns its wiring will build a veth pair for one and a bridge for the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +184,9 @@ pub struct Node {
     pub files: IndexMap<String, String>,
     /// A switch's priority in the spanning tree. The lowest becomes the root.
     pub priority: Option<u16>,
+    pub dhcp: Option<Dhcp>,
+    /// Commands for its shell, once it has its addresses and routes.
+    pub run: Vec<String>,
 }
 
 impl Node {
@@ -335,6 +348,9 @@ mod raw {
         #[serde(default)]
         files: IndexMap<String, String>,
         priority: Option<u16>,
+        dhcp: Option<Dhcp>,
+        #[serde(default)]
+        run: OneOrMany<String>,
     }
 
     #[derive(Deserialize)]
@@ -392,6 +408,8 @@ mod raw {
                 routes: self.routes.iter().map(|r| r.parse()).collect::<Result<_, _>>()?,
                 files: self.files,
                 priority: self.priority,
+                dhcp: self.dhcp,
+                run: self.run.into_vec(),
             })
         }
     }
@@ -505,13 +523,14 @@ mod tests {
         let t = parse(
             "name='t'\n[images]\nrouter='mine:1'\n[nodes]\nh={image='x', gateway=['10.0.0.1','2001:db8::1']}\n\
              [nodes.r]\nkind='router'\nrouting='ospf'\nroutes=['10.1.0.0/16 via 10.0.0.9']\n\
-             [nodes.r.files]\n'/etc/motd'='hi'\n[[links]]\nname='up'\nexternal=true\nmembers=['r']\n\
+             dhcp='server'\nrun=['ip link add x type dummy']\n[nodes.r.files]\n'/etc/motd'='hi'\n[[links]]\nname='up'\nexternal=true\nmembers=['r']\n\
              [layout]\nr={x=10,y=20.5}",
         );
         assert_eq!(t.images[&Kind::Router], "mine:1");
         assert_eq!(t.nodes["h"].gateways.len(), 2);
         assert_eq!(t.nodes["r"].routing, Routing::Ospf);
         assert_eq!(t.nodes["r"].files["/etc/motd"], "hi");
+        assert_eq!((t.nodes["r"].dhcp, t.nodes["r"].run.len()), (Some(Dhcp::Server), 1));
         assert!(t.links[0].external);
         assert_eq!(t.layout["r"], Position { x: 10.0, y: 20.5 });
     }

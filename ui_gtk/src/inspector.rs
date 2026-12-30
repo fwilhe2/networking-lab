@@ -13,7 +13,7 @@ use ipnet::IpNet;
 use libadwaita as adw;
 use libadwaita::gtk::{self, gio};
 use networking_lab_core::{
-    Command, Edit, Family, Kind, Level, LinkChange, LinkKind, Node, NodeChange, PlanNode, Port, Route,
+    Command, Dhcp, Edit, Family, Kind, Level, LinkChange, LinkKind, Node, NodeChange, PlanNode, Port, Route,
     Routing, Via, default_image, lan, topology,
 };
 
@@ -178,6 +178,16 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
             u.edit(vec![if is { on.clone() } else { off.clone() }]);
         }));
     }
+    if spec.kind != Kind::Switch {
+        let (part, title, says) = match spec.kind {
+            Kind::Router => (Dhcp::Server, "Hands out addresses", "DHCP, and a name server"),
+            _ => (Dhcp::Client, "Asks for its addresses", "DHCP. A router has to hand them out"),
+        };
+        let (u, on, off) = (ui.clone(), set(NodeChange::Dhcp(Some(part))), set(NodeChange::Dhcp(None)));
+        general.add(&switch(title, says, spec.dhcp == Some(part), move |is| {
+            u.edit(vec![if is { on.clone() } else { off.clone() }]);
+        }));
+    }
     if spec.kind == Kind::Switch {
         let (u, n) = (ui.clone(), name.to_string());
         let now = spec.priority.map(|p| p.to_string()).unwrap_or_default();
@@ -219,10 +229,12 @@ fn node(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
                 interfaces.add(&row);
             }
         }
-        if spec.kind != Kind::Switch {
+        // Who is given an address is told the routes too.
+        if spec.kind != Kind::Switch && spec.dhcp != Some(Dhcp::Client) {
             routes(ui, spec, plan, page);
         }
         files(ui, spec, plan, page);
+        commands(ui, spec, name, page);
     }
 
     let more = group(page, "Container");
@@ -328,6 +340,33 @@ fn files(ui: &Rc<Ui>, spec: &Node, plan: &PlanNode, page: &gtk::Box) {
         row.add_suffix(&gtk::Image::from_icon_name("document-edit-symbolic"));
         files.add(&row);
     }
+}
+
+/// What the node runs once everything else is in its place.
+fn commands(ui: &Rc<Ui>, spec: &Node, node: &str, page: &gtk::Box) {
+    let commands = group(page, "Commands");
+    if spec.run.is_empty() {
+        commands.set_description(Some("Run in the node once it is up"));
+    }
+    let node = node.to_string();
+    let set =
+        move |run: Vec<String>| vec![Edit::SetNode { node: node.clone(), change: NodeChange::Run(run) }];
+    for (i, command) in spec.run.iter().enumerate() {
+        let row = row(command, "");
+        let mut rest = spec.run.clone();
+        rest.remove(i);
+        let (u, edits) = (ui.clone(), set(rest));
+        row.add_suffix(&small_button("list-remove-symbolic", "Remove This Command", move || {
+            u.edit(edits.clone());
+        }));
+        commands.add(&row);
+    }
+    let (u, all) = (ui.clone(), spec.run.clone());
+    commands.add(&entry("Add a command", "", move |text| {
+        if !text.is_empty() {
+            u.edit(set(all.iter().cloned().chain([text.to_string()]).collect()));
+        }
+    }));
 }
 
 fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
