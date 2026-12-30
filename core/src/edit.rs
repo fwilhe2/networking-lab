@@ -12,6 +12,7 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
+use crate::lan::{Lan, is_switch, is_switched, lans};
 use crate::topology::{Family, Kind, Link, ParseError, Position, Route, Routing, Topology, is_name};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,12 +38,15 @@ pub enum Edit {
         change: NodeChange,
     },
     /// Two nodes make a cable, more make a segment. No subnets means: pick free ones, one per
-    /// family.
+    /// family, unless a switch joins it to something that has one. The VLANs are as in
+    /// [`Link`], and only mean something with a switch.
     Connect {
         nodes: Vec<String>,
         name: Option<String>,
         subnets: Vec<IpNet>,
         external: bool,
+        vlan: Option<u16>,
+        vlans: Vec<u16>,
     },
     Attach {
         link: String,
@@ -81,6 +85,8 @@ pub enum NodeChange {
         path: String,
         content: Option<String>,
     },
+    /// A switch's priority in the spanning tree. `None` leaves it to the switches.
+    Priority(Option<u16>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +97,12 @@ pub enum LinkChange {
     Addresses {
         node: String,
         addresses: Vec<IpAddr>,
+    },
+    /// The VLAN of frames without a tag, and those with one. The subnet of a VLAN that others
+    /// are still in stays with them.
+    Vlans {
+        vlan: Option<u16>,
+        vlans: Vec<u16>,
     },
 }
 
@@ -103,10 +115,60 @@ fn fail<T>(message: impl Into<String>) -> Result<T> {
 pub fn apply(text: &str, edit: &Edit) -> Result<String> {
     let before: Topology = text.parse()?;
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| ParseError(e.to_string()))?;
-    Editor { before, doc: &mut doc }.run(edit)?;
-    let after = doc.to_string();
-    after.parse::<Topology>()?;
-    Ok(after)
+    Editor { before: before.clone(), doc: &mut doc }.run(edit)?;
+    let after: Topology = doc.to_string().parse()?;
+    for (link, subnets) in orphans(&before, &after) {
+        Editor { before: after.clone(), doc: &mut doc }
+            .link_table(link)?
+            .insert("subnet", one_or_many(&subnets));
+    }
+    Ok(doc.to_string())
+}
+
+/// VLANs that lost the link their subnet was written on, and another link to write it on.
+fn orphans(before: &Topology, after: &Topology) -> Vec<(usize, Vec<IpNet>)> {
+    let had = lans(before);
+    let subnets = |t: &Topology, lan: &Lan| -> Vec<IpNet> {
+        Family::ALL.iter().filter_map(|f| lan.subnet(t, *f)).collect()
+    };
+    let mut used: Vec<IpNet> = after.links.iter().flat_map(|l| l.subnets.clone()).collect();
+    let mut out = Vec::new();
+    for lan in lans(after).iter().filter(|l| l.vlan.is_some() && subnets(after, l).is_empty()) {
+        let Some(place) = lan.places.iter().find(|p| p.tag.is_none()) else { continue };
+        let same = |old: &&Lan| {
+            let mut links = old.untagged(before);
+            old.vlan == lan.vlan && links.any(|l| lan.untagged(after).any(|n| n.name == l.name))
+        };
+        let lost = had.iter().find(same).map(|old| subnets(before, old)).unwrap_or_default();
+        if !lost.is_empty() && !lost.iter().any(|s| used.contains(s)) {
+            used.extend(&lost);
+            out.push((place.link, lost));
+        }
+    }
+    out
+}
+
+/// What a link without a subnet of its own needs written on it: nothing where it only carries
+/// frames for others, or joins a VLAN that has one.
+fn needed_subnets(t: &Topology, link: usize) -> Vec<IpNet> {
+    let all = lans(t);
+    let Some(lan) = all.iter().find(|l| l.place(link).is_some_and(|p| p.tag.is_none())) else {
+        return Vec::new();
+    };
+    let ends = lan.places.iter().flat_map(|p| &t.links[p.link].members).any(|m| !is_switch(t, &m.node));
+    let has = Family::ALL.iter().any(|f| lan.subnet(t, *f).is_some());
+    if lan.vlan.is_some() && (has || !ends) { Vec::new() } else { free_subnets(t) }
+}
+
+/// The name a new link has if none is given, and one that is free if that is taken.
+fn free_link_name(t: &Topology, nodes: &[String]) -> Option<String> {
+    let usual = match nodes {
+        [a, b] => format!("{a}-{b}"),
+        _ => format!("lan{}", t.links.len() + 1),
+    };
+    let taken = |name: &str| t.links.iter().any(|l| l.name == name);
+    taken(&usual)
+        .then(|| (2..).map(|i| format!("{usual}-{i}")).find(|n| !taken(n)).expect("numbers do not end"))
 }
 
 struct Editor<'a> {
@@ -148,7 +210,7 @@ impl Editor<'_> {
                     inline.fmt();
                 }
             }
-            Edit::Connect { nodes, name, subnets, external } => {
+            Edit::Connect { nodes, name, subnets, external, vlan, vlans } => {
                 for n in nodes {
                     self.known(n)?;
                 }
@@ -160,15 +222,36 @@ impl Editor<'_> {
                 {
                     return fail(format!("link name \"{n}\": use lowercase letters, digits and '-'"));
                 }
-                let subnets = if subnets.is_empty() { free_subnets(&self.before) } else { subnets.clone() };
+                let name = name.clone().or_else(|| free_link_name(&self.before, nodes));
+                let subnets = if subnets.is_empty() {
+                    let mut then = self.before.clone();
+                    then.links.push(Link {
+                        name: name.clone().unwrap_or_default(),
+                        kind: crate::LinkKind::Cable,
+                        subnets: Vec::new(),
+                        external: *external,
+                        members: nodes
+                            .iter()
+                            .map(|n| crate::Member { node: n.clone(), addresses: Vec::new() })
+                            .collect(),
+                        vlan: *vlan,
+                        vlans: vlans.clone(),
+                    });
+                    needed_subnets(&then, self.before.links.len())
+                } else {
+                    subnets.clone()
+                };
                 let mut link = Table::new();
                 if !self.before.links.is_empty() || !self.before.nodes.is_empty() {
                     link.decor_mut().set_prefix("\n");
                 }
-                if let Some(n) = name {
+                if let Some(n) = &name {
                     link.insert("name", string(n));
                 }
-                link.insert("subnet", one_or_many(&subnets));
+                put_vlans(&mut link, *vlan, vlans);
+                if !subnets.is_empty() {
+                    link.insert("subnet", one_or_many(&subnets));
+                }
                 if *external {
                     link.insert("external", toml_edit::value(true));
                 }
@@ -209,6 +292,27 @@ impl Editor<'_> {
                     }
                     LinkChange::External(false) => {
                         self.link_table(i)?.remove("external");
+                    }
+                    LinkChange::Vlans { vlan, vlans } => {
+                        let alone = lans(&self.before)
+                            .iter()
+                            .find(|l| l.place(i).is_some_and(|p| p.tag.is_none()))
+                            .is_none_or(|l| l.untagged(&self.before).count() == 1);
+                        let mut then = self.before.clone();
+                        then.links[i].vlan = *vlan;
+                        then.links[i].vlans = vlans.clone();
+                        then.links[i].subnets.clear();
+                        let switched = is_switched(&then, &then.links[i]);
+                        let needed = needed_subnets(&then, i);
+                        let table = self.link_table(i)?;
+                        table.remove("vlan");
+                        table.remove("vlans");
+                        put_vlans(table, *vlan, vlans);
+                        if switched && needed.is_empty() {
+                            table.remove("subnet");
+                        } else if switched && !alone {
+                            table.insert("subnet", one_or_many(&needed));
+                        }
                     }
                     LinkChange::Addresses { node, addresses } => {
                         let mut l = self.before.links[i].clone();
@@ -366,6 +470,7 @@ fn set_node(spec: &mut dyn TableLike, change: &NodeChange) {
             let list: Array = r.iter().map(|r| r.to_string()).collect();
             put("routes", (!r.is_empty()).then(|| toml_edit::value(list)));
         }
+        NodeChange::Priority(p) => put("priority", p.map(|p| toml_edit::value(i64::from(p)))),
         NodeChange::File { path, content } => {
             let mut empty = false;
             if let Some(files) = spec.get_mut("files").and_then(Item::as_table_like_mut) {
@@ -383,6 +488,15 @@ fn set_node(spec: &mut dyn TableLike, change: &NodeChange) {
                 spec.remove("files");
             }
         }
+    }
+}
+
+fn put_vlans(link: &mut Table, vlan: Option<u16>, vlans: &[u16]) {
+    if let Some(v) = vlan {
+        link.insert("vlan", toml_edit::value(i64::from(v)));
+    }
+    if !vlans.is_empty() {
+        link.insert("vlans", toml_edit::value(vlans.iter().map(|v| i64::from(*v)).collect::<Array>()));
     }
 }
 
@@ -457,7 +571,94 @@ mod tests {
             name: None,
             subnets: vec![],
             external: false,
+            vlan: None,
+            vlans: vec![],
         }
+    }
+
+    const VLANS: &str = include_str!("../../examples/vlans.toml");
+
+    fn good(t: &Topology) {
+        let p = crate::plan(t);
+        assert!(p.is_ok(), "{:?}", p.diagnostics);
+    }
+
+    #[test]
+    fn a_switch_joins_what_is_connected_to_it_to_one_subnet() {
+        let add = |n: &str, kind| Edit::AddNode { node: s(n), kind };
+        let (text, t) = run(
+            "name = \"new\"\n",
+            &[
+                add("a", Kind::Host),
+                add("b", Kind::Host),
+                add("sw1", Kind::Switch),
+                add("sw2", Kind::Switch),
+                connect(&["sw1", "sw2"]),
+                connect(&["sw1", "sw2"]),
+                connect(&["a", "sw1"]),
+                connect(&["b", "sw2"]),
+            ],
+        );
+        let links: Vec<_> = t.links.iter().map(|l| (l.name.as_str(), l.subnets.len())).collect();
+        assert_eq!(links, [("sw1-sw2", 0), ("sw1-sw2-2", 0), ("a-sw1", 2), ("b-sw2", 0)], "{text}");
+        good(&t);
+    }
+
+    #[test]
+    fn a_new_cable_can_be_in_a_vlan_or_carry_several() {
+        let vlan = |node: &str, vlan, vlans| Edit::Connect {
+            nodes: vec![s(node), s("sw2")],
+            name: None,
+            subnets: vec![],
+            external: false,
+            vlan,
+            vlans,
+        };
+        let add = |n: &str| Edit::AddNode { node: s(n), kind: Kind::Host };
+        let (text, t) =
+            run(VLANS, &[add("x"), add("y"), vlan("x", Some(30), vec![]), vlan("y", None, vec![10, 20])]);
+        assert!(text.contains("\n[[links]]\nvlan = 30\nsubnet = [\"10.0.1.0/24\""), "{text}");
+        assert!(text.contains("\n[[links]]\nvlans = [10, 20]\nmembers = [\"y\", \"sw2\"]"), "{text}");
+        good(&t);
+    }
+
+    #[test]
+    fn a_vlan_keeps_its_subnet_when_the_cable_it_was_written_on_goes() {
+        for edit in [
+            Edit::RemoveNode { node: s("staff1") },
+            Edit::RemoveLink { link: s("sw1-staff1") },
+            Edit::SetLink {
+                link: s("sw1-staff1"),
+                change: LinkChange::Vlans { vlan: Some(20), vlans: vec![] },
+            },
+        ] {
+            let (text, t) = run(VLANS, std::slice::from_ref(&edit));
+            let other = t.links.iter().find(|l| l.name == "sw2-staff2").unwrap();
+            assert_eq!(other.subnets.len(), 2, "{edit:?}\n{text}");
+            good(&t);
+        }
+    }
+
+    #[test]
+    fn a_cable_in_a_new_vlan_gets_a_new_subnet_and_one_alone_keeps_its_own() {
+        let set = |link: &str, vlan| Edit::SetLink {
+            link: s(link),
+            change: LinkChange::Vlans { vlan: Some(vlan), vlans: vec![] },
+        };
+        let (_, t) = run(VLANS, &[set("sw1-staff1", 30)]);
+        assert_eq!(t.links[3].subnets[0].to_string(), "10.0.1.0/24");
+        good(&t);
+        let (_, t) = run(VLANS, &[set("sw1-staff1", 30), set("sw1-staff1", 31)]);
+        assert_eq!(t.links[3].subnets[0].to_string(), "10.0.1.0/24");
+        good(&t);
+    }
+
+    #[test]
+    fn a_priority_can_be_set_and_taken_back() {
+        let set = |p| Edit::SetNode { node: s("sw2"), change: NodeChange::Priority(p) };
+        let (text, t) = run(VLANS, &[set(Some(8192))]);
+        assert_eq!(t.nodes["sw2"].priority, Some(8192), "{text}");
+        assert_eq!(run(&text, &[set(None)]).0, VLANS);
     }
 
     fn members(l: &Link) -> Vec<&str> {
@@ -508,6 +709,8 @@ mod tests {
                     name: Some(s("lan")),
                     subnets: vec![],
                     external: false,
+                    vlan: None,
+                    vlans: vec![],
                 },
                 Edit::Move { node: s("r1"), to: Position { x: 1.0, y: 2.0 } },
                 Edit::RemoveNode { node: s("r1") },
