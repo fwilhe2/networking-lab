@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "networking-lab-gtk"
+description = "Networking Lab as a GNOME application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "networking-lab-gtk"
+path = "src/main.rs"
+
+[dependencies]
+networking-lab-core.workspace = true
+networking-lab-engine.workspace = true
+ipnet.workspace = true
+indexmap.workspace = true
+serde_json.workspace = true
+# gtk is reached as `libadwaita::gtk`, and pango and cairo through it, so the versions cannot
+# drift apart. The others are named only to switch features on.
+libadwaita.workspace = true
+gtk4.workspace = true
+pangocairo.workspace = true
+cairo-rs.workspace = true
+async-channel.workspace = true
+glib-unix.workspace = true

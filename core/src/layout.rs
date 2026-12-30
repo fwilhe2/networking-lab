@@ -197,7 +197,12 @@ pub fn hubs(t: &Topology, places: &IndexMap<String, Position>) -> Vec<Position> 
                 Position { x: m.x - (b.y - a.y) / long * off * way, y: m.y + (b.x - a.x) / long * off * way }
             }
             ends => {
-                let mut hub = mean(ends);
+                // Halfway across, not the average, which many hosts on one side would pull to them.
+                let span = |v: fn(&Position) -> f64| {
+                    let all = || ends.iter().map(v);
+                    (all().fold(f64::INFINITY, f64::min) + all().fold(f64::NEG_INFINITY, f64::max)) / 2.0
+                };
+                let mut hub = Position { x: span(|p| p.x), y: span(|p| p.y) };
                 // A switch between three nodes in a row would sit on the middle one.
                 while places.values().any(|p| distance(*p, hub) < 70.0) {
                     hub.y += 30.0;

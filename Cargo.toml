@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [workspace]
-members = ["core", "engine", "cli"]
+members = ["core", "engine", "cli", "ui_gtk"]
+# `ui_gtk` needs the development packages of GTK and libadwaita, so it is only built when named.
+default-members = ["core", "engine", "cli"]
 resolver = "3"
 
 [workspace.package]
@@ -26,6 +28,14 @@ thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
 tempfile = "3"
 jiff = { version = "1.1", features = ["serde"] }
+
+# The GNOME shell. The features are the oldest versions it runs on.
+libadwaita = { version = "0.9", features = ["v1_5"] }
+gtk4 = { version = "0.11", features = ["v4_12"] }
+pangocairo = "0.22"
+cairo-rs = { version = "0.22", features = ["png"] }
+async-channel = "2"
+glib-unix = "0.22"
 
 [profile.release]
 lto = "thin"
