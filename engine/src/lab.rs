@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use crate::capture::{self, Capture};
 use crate::engine::{Engine, EngineError, QUICK, SLOW};
-use crate::path::{Path, is_up, trace};
+use crate::path::{Path, is_up, ports, trace};
 use crate::render::{
     FILE, HOSTS_MARK, LABEL_DIGEST, LABEL_KIND, LABEL_LAB, LABEL_LINK, LABEL_NODE, LABEL_SUBNETS, Role, Step,
     container_name, host_lines, network_name, node_digest, plug_steps, render, subnets_label,
@@ -504,8 +504,10 @@ impl Lab {
         if shared.is_empty() {
             return Err(EngineError(format!("{} and {} share no IP version", from.name, to.name)));
         }
+        let ports = &ports(plan, &ask);
         thread::scope(|s| {
-            let look = |(family, address)| s.spawn(move || trace(plan, from, to, family, address, &ask));
+            let look =
+                |(family, address)| s.spawn(move || trace(plan, from, to, family, address, ports, &ask));
             let threads: Vec<_> = shared.into_iter().map(look).collect();
             threads.into_iter().map(|t| t.join().expect("tracing does not panic")).collect()
         })

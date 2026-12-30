@@ -7,9 +7,10 @@
 //! nodes are asked for theirs, from the last one that answered on: which way each would send the
 //! packet, and whether it knows a way back.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
-use networking_lab_core::{Family, Plan, PlanNode};
+use networking_lab_core::{Family, Kind, Plan, PlanInterface, PlanNode};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -18,7 +19,8 @@ use crate::engine::{EngineError, Output};
 /// One stop on the way.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Hop {
-    /// None if nothing answered, or something that is not in the lab.
+    /// None if nothing answered, or something that is not in the lab. A switch never answers: it
+    /// is here because the packet passed it, and has no address.
     pub node: Option<String>,
     /// The link it was reached over, where that is known.
     pub link: Option<String>,
@@ -52,6 +54,99 @@ impl Path {
 /// Runs a command in a node: its name, and the words of the command.
 pub(crate) type Ask<'a> = dyn Fn(&str, &[&str]) -> Result<Output, EngineError> + Sync + 'a;
 
+/// What a switch does with a port right now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PortState {
+    /// `forwarding`, `blocking` and so on, as the spanning tree protocol calls them.
+    state: String,
+    vlans: HashSet<u16>,
+}
+
+/// By switch and port.
+pub(crate) type Ports = HashMap<(String, String), PortState>;
+
+/// Asks every switch. One that does not answer has no ports.
+pub(crate) fn ports(plan: &Plan, ask: &Ask) -> Ports {
+    let mut out = Ports::new();
+    for switch in plan.nodes.iter().filter(|n| n.kind == Kind::Switch) {
+        let Ok(said) = ask(&switch.name, &["sh", "-c", "bridge -j link; bridge -j vlan"]) else { continue };
+        let answers = serde_json::Deserializer::from_str(&said.stdout).into_iter::<Vec<Value>>();
+        for port in answers.map_while(|a| a.ok()).flatten() {
+            let Some(name) = port["ifname"].as_str() else { continue };
+            let entry = out.entry((switch.name.clone(), name.to_string())).or_default();
+            if let Some(state) = port["state"].as_str() {
+                entry.state = state.to_string();
+            }
+            for v in port["vlans"].as_array().into_iter().flatten() {
+                let first = v["vlan"].as_u64().unwrap_or(0) as u16;
+                entry.vlans.extend(first..=v["vlanEnd"].as_u64().map_or(first, |v| v as u16));
+            }
+        }
+    }
+    out
+}
+
+/// The switches between two nodes that hear each other, each with the link to it, and then the
+/// link to the other node. Or what is in the way, as a sentence.
+fn through(
+    plan: &Plan,
+    ports: &Ports,
+    from: &PlanInterface,
+    to: &PlanInterface,
+) -> Result<(Vec<(String, String)>, String), String> {
+    let carried = |i: &PlanInterface| {
+        let net = plan.networks.iter().find(|n| n.name == i.link);
+        i.tag.or(net.and_then(|n| n.port.as_ref()?.untagged))
+    };
+    let mut trouble = Vec::new();
+    let mut seen = HashSet::from([from.link.as_str()]);
+    let mut queue = VecDeque::from([(from.link.as_str(), Vec::new())]);
+    while let Some((link, way)) = queue.pop_front() {
+        if link == to.link {
+            return Ok((way, link.to_string()));
+        }
+        // One link has no VLAN when there is no switch, and then there is no other way.
+        let Some(vlan) = carried(from) else { break };
+        let mut open = |switch: &PlanNode, port: &PlanInterface| {
+            let planned =
+                port.port.as_ref().is_some_and(|p| p.untagged == Some(vlan) || p.tagged.contains(&vlan));
+            let (s, p) = (&switch.name, &port.name);
+            match ports.get(&(s.clone(), p.clone())) {
+                Some(now) if now.state == "forwarding" && now.vlans.contains(&vlan) => return true,
+                _ if !planned => {}
+                None => trouble.push((0, format!("{s} is not running"))),
+                Some(now) if now.state == "forwarding" => {
+                    trouble.push((
+                        1,
+                        format!("{s} does not carry VLAN {vlan} on {p}, the port to {}", port.link),
+                    ));
+                }
+                // Meant to be closed, so anything else is a better reason.
+                Some(now) if now.state == "blocking" => {
+                    trouble.push((3, format!("{s} keeps {p} closed, the port to {}", port.link)));
+                }
+                Some(now) if now.state == "disabled" => {
+                    trouble.push((2, format!("{s} is unplugged from {}", port.link)));
+                }
+                Some(now) => trouble.push((2, format!("{p} of {s} is {}, wait a few seconds", now.state))),
+            }
+            false
+        };
+        for switch in plan.nodes.iter().filter(|n| n.kind == Kind::Switch) {
+            let Some(port) = switch.interface_on(link).filter(|i| open(switch, i)) else { continue };
+            for next in switch.interfaces.iter().filter(|i| i.name != port.name) {
+                if !seen.contains(next.link.as_str()) && open(switch, next) {
+                    seen.insert(&next.link);
+                    let step = (link.to_string(), switch.name.clone());
+                    queue.push_back((&next.link, [way.clone(), vec![step]].concat()));
+                }
+            }
+        }
+    }
+    let worst = trouble.into_iter().min_by_key(|(order, _)| *order);
+    Err(worst.map_or_else(|| format!("no switch joins {} and {}", from.link, to.link), |(_, t)| t))
+}
+
 /// Few probes at a time: a Linux router sends one host six ICMP errors in a row and then one a
 /// second, so many at once would leave the next question unanswered.
 pub(crate) fn trace(
@@ -60,6 +155,7 @@ pub(crate) fn trace(
     to: &PlanNode,
     family: Family,
     address: IpAddr,
+    ports: &Ports,
     ask: &Ask,
 ) -> Result<Path, EngineError> {
     let most = (plan.nodes.len() + 2).min(30).to_string();
@@ -68,16 +164,16 @@ pub(crate) fn trace(
     if out.exit != 0 && !out.stderr.contains("unreachable") {
         return Err(EngineError(format!("cannot look from {}: {}", from.name, out.stderr.trim())));
     }
-    let (hops, reached) = read_trace(plan, &from.name, &out.stdout, address);
+    let (hops, reached) = read_trace(plan, ports, &from.name, &out.stdout, address);
     let mut path =
         Path { from: from.name.clone(), to: to.name.clone(), family, address, hops, reached, reason: None };
     if !reached {
-        path.reason = Some(reason(plan, &path, from, ask)?);
+        path.reason = Some(reason(plan, ports, &path, from, ask)?);
     }
     Ok(path)
 }
 
-fn read_trace(plan: &Plan, from: &str, text: &str, target: IpAddr) -> (Vec<Hop>, bool) {
+fn read_trace(plan: &Plan, ports: &Ports, from: &str, text: &str, target: IpAddr) -> (Vec<Hop>, bool) {
     let mut hops: Vec<Hop> = Vec::new();
     let mut at = Some(from.to_string());
     let mut reached = false;
@@ -90,10 +186,18 @@ fn read_trace(plan: &Plan, from: &str, text: &str, target: IpAddr) -> (Vec<Hop>,
             // Its own kernel gave up. Nothing went anywhere.
             continue;
         }
-        let link = match (&at, &node, address) {
-            (Some(a), Some(b), Some(address)) => shared_link(plan, a, b, address),
+        let ends = match (&at, &node, address) {
+            (Some(a), Some(b), Some(address)) => shared(plan, a, b, address),
             _ => None,
         };
+        let way = ends.and_then(|(a, b)| through(plan, ports, a, b).ok());
+        let (switches, link) = way.map_or((Vec::new(), None), |(way, link)| (way, Some(link)));
+        hops.extend(switches.into_iter().map(|(link, switch)| Hop {
+            node: Some(switch),
+            link: Some(link),
+            address: None,
+            ms: None,
+        }));
         at.clone_from(&node);
         hops.push(Hop { node, link, address, ms: words.get(2).and_then(|w| w.parse().ok()) });
         reached |= address == Some(target) && !refused;
@@ -108,13 +212,18 @@ fn owner(plan: &Plan, address: IpAddr) -> Option<&PlanNode> {
     plan.nodes.iter().find(|n| n.interfaces.iter().any(|i| i.addresses.iter().any(|a| a.addr() == address)))
 }
 
-/// A router answers with the address of the side it was reached on, mostly. So between two nodes
-/// with several links it is the one with that address, if they share it.
-fn shared_link(plan: &Plan, a: &str, b: &str, address: IpAddr) -> Option<String> {
+/// Where two nodes hear each other. A router answers with the address of the side it was reached
+/// on, mostly. So of several it is the one with that address, if they share it.
+fn shared<'p>(
+    plan: &'p Plan,
+    a: &str,
+    b: &str,
+    address: IpAddr,
+) -> Option<(&'p PlanInterface, &'p PlanInterface)> {
     let (a, b) = (plan.node(a)?, plan.node(b)?);
-    let shared = || b.interfaces.iter().filter(|i| a.interface_on(&i.link).is_some());
-    let exact = shared().find(|i| i.addresses.iter().any(|n| n.addr() == address));
-    exact.or_else(|| shared().next()).map(|i| i.link.clone())
+    let shared = || b.interfaces.iter().filter_map(|i| Some((a.interface_in(i.lan.as_deref()?)?, i)));
+    let exact = shared().find(|(_, i)| i.addresses.iter().any(|n| n.addr() == address));
+    exact.or_else(|| shared().next())
 }
 
 enum Route {
@@ -141,7 +250,13 @@ fn route(node: &str, to: IpAddr, ask: &Ask) -> Result<Route, EngineError> {
 }
 
 /// Follows the packet from the last node that answered, asking each for its way on and back.
-fn reason(plan: &Plan, path: &Path, from: &PlanNode, ask: &Ask) -> Result<String, EngineError> {
+fn reason(
+    plan: &Plan,
+    ports: &Ports,
+    path: &Path,
+    from: &PlanNode,
+    ask: &Ask,
+) -> Result<String, EngineError> {
     let target = path.address;
     let source = from.address(path.family).expect("both speak this IP version");
     let last = path.hops.iter().rev().find_map(|h| h.node.as_deref()).unwrap_or(&from.name);
@@ -153,21 +268,24 @@ fn reason(plan: &Plan, path: &Path, from: &PlanNode, ask: &Ask) -> Result<String
             Route::Out { interface, gateway } => (interface, gateway),
         };
         let towards = gateway.unwrap_or(target);
-        let link = at.interfaces.iter().find(|i| i.name == interface).map(|i| i.link.as_str());
-        let Some(link) = link else {
+        let own = at.interfaces.iter().find(|i| i.name == interface);
+        let Some((own, lan)) = own.and_then(|i| Some((i, i.lan.as_deref()?))) else {
             return Ok(format!("{} sends it out through {interface}, which is not in the topology", at.name));
         };
-        let Some(next) = neighbour(plan, at, link, towards, ask) else {
-            return Ok(format!("{} looks for {towards} on {link}, and it is not there", at.name));
+        let Some(next) = neighbour(plan, at, lan, towards, ask) else {
+            return Ok(format!("{} looks for {towards} on {}, and it is not there", at.name, own.link));
         };
-        let end = &next.interface_on(link).expect("a neighbour is on the link").name;
-        let out = ask(&next.name, &["ip", "-j", "link", "show", "dev", end])?;
+        let end = next.interface_in(lan).expect("a neighbour is on the link");
+        let out = ask(&next.name, &["ip", "-j", "link", "show", "dev", &end.name])?;
         let state: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
         if out.exit != 0 {
             return Ok(format!("{} is not running", next.name));
         }
         if !is_up(&state[0]) {
-            return Ok(format!("{} is unplugged from {link}", next.name));
+            return Ok(format!("{} is unplugged from {}", next.name, end.link));
+        }
+        if let Err(trouble) = through(plan, ports, own, end) {
+            return Ok(trouble);
         }
         if let Route::None = route(&next.name, source, ask)? {
             return Ok(format!("{} has no route back to {source}", next.name));
@@ -185,29 +303,29 @@ pub(crate) fn is_up(interface: &Value) -> bool {
     interface["flags"].as_array().is_none_or(|f| f.iter().any(|f| f == "UP"))
 }
 
-/// Who has an address on a link. Routing protocols use link-local addresses, which the plan does
+/// Who has an address in a broadcast domain. Routing protocols use link-local addresses, which the plan does
 /// not know, so where more than one node could be meant they are asked.
 fn neighbour<'p>(
     plan: &'p Plan,
     me: &PlanNode,
-    link: &str,
+    lan: &str,
     address: IpAddr,
     ask: &Ask,
 ) -> Option<&'p PlanNode> {
     if let Some(n) = owner(plan, address) {
-        return n.interface_on(link).map(|_| n);
+        return n.interface_in(lan).map(|_| n);
     }
     let local = matches!(address, IpAddr::V6(a) if a.is_unicast_link_local());
     if !local {
         return None;
     }
     let others: Vec<_> =
-        plan.nodes.iter().filter(|n| n.name != me.name && n.interface_on(link).is_some()).collect();
+        plan.nodes.iter().filter(|n| n.name != me.name && n.interface_in(lan).is_some()).collect();
     if let [only] = others[..] {
         return Some(only);
     }
     others.into_iter().find(|n| {
-        let end = &n.interface_on(link).expect("just filtered").name;
+        let end = &n.interface_in(lan).expect("just filtered").name;
         let out = ask(&n.name, &["ip", "-j", "addr", "show", "dev", end]).ok();
         let list: Value = out.and_then(|o| serde_json::from_str(&o.stdout).ok()).unwrap_or_default();
         let addresses = list[0]["addr_info"].as_array().cloned().unwrap_or_default();
@@ -269,7 +387,7 @@ mod tests {
             }))
         };
         let (from, to) = (p.node("pc1").unwrap(), p.node("srv").unwrap());
-        trace(&p, from, to, family, to.address(family).unwrap(), &ask).unwrap()
+        trace(&p, from, to, family, to.address(family).unwrap(), &Ports::new(), &ask).unwrap()
     }
 
     fn address(node: &str, link: &str, family: Family) -> String {
@@ -429,5 +547,91 @@ mod tests {
             ],
         );
         assert_eq!(path.reason.as_deref(), Some("the routes lead in a circle"));
+    }
+
+    const VLANS: &str = include_str!("../../examples/vlans.toml");
+
+    /// Two hosts of one VLAN on two switches with two cables, of which one is closed.
+    fn switched(
+        from: &str,
+        to: &str,
+        trace_says: Output,
+        change: impl Fn(&str, &str) -> Option<&'static str> + Sync,
+    ) -> Path {
+        let p = plan(&VLANS.parse().unwrap());
+        let ask = |node: &str, words: &[&str]| -> Result<Output, EngineError> {
+            if words[0] == "traceroute" {
+                return Ok(trace_says.clone());
+            }
+            if words[0] == "sh" {
+                let sw = p.node(node).unwrap();
+                let state = |i: &PlanInterface| {
+                    let usual =
+                        if (node, i.link.as_str()) == ("sw2", "uplink2") { "blocking" } else { "forwarding" };
+                    let state = change(node, &i.link).filter(|c| *c != "no vlan").unwrap_or(usual);
+                    format!(r#"{{"ifname":"{}","state":"{state}"}}"#, i.name)
+                };
+                let vlans = |i: &PlanInterface| {
+                    let port = i.port.as_ref().unwrap();
+                    let list = port.untagged.iter().chain(&port.tagged);
+                    let list = list.filter(|_| change(node, &i.link) != Some("no vlan"));
+                    let list = list.map(|v| format!(r#"{{"vlan":{v}}}"#)).collect::<Vec<_>>().join(",");
+                    format!(r#"{{"ifname":"{}","vlans":[{list}]}}"#, i.name)
+                };
+                let join = |f: &dyn Fn(&PlanInterface) -> String| {
+                    sw.interfaces.iter().map(f).collect::<Vec<_>>().join(",")
+                };
+                return Ok(say(0, &format!("[{}]\n[{}]", join(&state), join(&vlans)), ""));
+            }
+            Ok(match words[2] {
+                "link" => say(0, r#"[{"flags":["BROADCAST","UP"]}]"#, ""),
+                _ => say(0, r#"[{"dev":"eth0"}]"#, ""),
+            })
+        };
+        let (from, to) = (p.node(from).unwrap(), p.node(to).unwrap());
+        let address = to.address(Family::V6).unwrap();
+        trace(&p, from, to, Family::V6, address, &ports(&p, &ask), &ask).unwrap()
+    }
+
+    fn steps(path: &Path) -> Vec<(&str, &str)> {
+        path.hops.iter().map(|h| (h.link.as_deref().unwrap(), h.node.as_deref().unwrap())).collect()
+    }
+
+    #[test]
+    fn the_switches_on_the_way_are_shown_and_the_closed_cable_is_not_taken() {
+        let path = switched("staff1", "staff2", lines(&["2001:db8:910::3  0.1 ms"]), |_, _| None);
+        assert!(path.reached);
+        let want = [("sw1-staff1", "sw1"), ("uplink1", "sw2"), ("sw2-staff2", "staff2")];
+        assert_eq!(steps(&path), want);
+        // The spanning tree changes when the open one is pulled.
+        let path = switched("staff1", "staff2", lines(&["2001:db8:910::3  0.1 ms"]), |_, link| match link {
+            "uplink1" => Some("disabled"),
+            "uplink2" => Some("forwarding"),
+            _ => None,
+        });
+        assert_eq!(steps(&path)[1], ("uplink2", "sw2"));
+    }
+
+    #[test]
+    fn between_vlans_the_router_is_passed_and_its_cable_twice() {
+        let trace = lines(&["2001:db8:910::1  0.1 ms", "2001:db8:920::2  0.1 ms"]);
+        let path = switched("staff1", "guest1", trace, |_, _| None);
+        let want = [("sw1-staff1", "sw1"), ("r1-sw1", "r1"), ("r1-sw1", "sw1"), ("sw1-guest1", "guest1")];
+        assert_eq!(steps(&path), want);
+    }
+
+    #[test]
+    fn a_switch_that_does_not_pass_it_on_is_named() {
+        let lost = |change: fn(&str, &str) -> Option<&'static str>| {
+            let path = switched("staff1", "staff2", lines(&["*"]), change);
+            assert!(path.hops.is_empty(), "{:?}", path.hops);
+            path.reason.unwrap()
+        };
+        let no_vlan = lost(|node, link| (node == "sw1" && link == "uplink1").then_some("no vlan"));
+        assert_eq!(no_vlan, "sw1 does not carry VLAN 10 on eth1, the port to uplink1");
+        let pulled = lost(|_, link| link.starts_with("uplink").then_some("disabled"));
+        assert_eq!(pulled, "sw1 is unplugged from uplink1");
+        let young = lost(|_, _| Some("learning"));
+        assert_eq!(young, "eth3 of sw1 is learning, wait a few seconds");
     }
 }

@@ -56,6 +56,7 @@ enum KindArg {
     Host,
     Router,
     Server,
+    Switch,
 }
 
 impl From<KindArg> for Kind {
@@ -64,6 +65,7 @@ impl From<KindArg> for Kind {
             KindArg::Host => Kind::Host,
             KindArg::Router => Kind::Router,
             KindArg::Server => Kind::Server,
+            KindArg::Switch => Kind::Switch,
         }
     }
 }
@@ -94,7 +96,7 @@ enum Command {
     Undo { file: PathBuf },
     /// Repeat the edit just undone
     Redo { file: PathBuf },
-    /// Add a host, a router or a server
+    /// Add a host, a router, a server or a switch
     Add {
         file: PathBuf,
         node: String,
@@ -118,7 +120,7 @@ enum Command {
     /// Place a node on the canvas
     #[command(allow_negative_numbers = true)]
     Move { file: PathBuf, node: String, x: f64, y: f64 },
-    /// Join two nodes with a cable, or more with a switch
+    /// Join two nodes with a cable, or more with one that all of them hear
     Connect {
         file: PathBuf,
         #[arg(required = true)]
@@ -131,6 +133,12 @@ enum Command {
         /// Connect it to the world outside the lab
         #[arg(long)]
         external: bool,
+        /// On a switch, the VLAN of frames without a tag [default: 1, and none beside --vlans]
+        #[arg(long)]
+        vlan: Option<u16>,
+        /// On a switch, the VLANs whose frames carry a tag, like 10,20. This makes a trunk
+        #[arg(long, value_delimiter = ',')]
+        vlans: Vec<u16>,
     },
     /// Add a node to a link
     Attach {
@@ -155,6 +163,12 @@ enum Command {
         /// NODE=ADDRESS, NODE=ADDRESS,ADDRESS or NODE=auto
         #[arg(long)]
         address: Vec<String>,
+        /// On a switch, the VLAN of frames without a tag. Without --vlans it stops being a trunk
+        #[arg(long)]
+        vlan: Option<u16>,
+        /// On a switch, the VLANs whose frames carry a tag, like 10,20
+        #[arg(long, value_delimiter = ',')]
+        vlans: Vec<u16>,
     },
     /// Show addresses, routes and problems
     Plan { file: PathBuf },
@@ -284,6 +298,11 @@ struct SetArgs {
     file_in: Vec<String>,
     #[arg(long, value_name = "PATH")]
     no_file: Vec<String>,
+    /// A switch's place in the spanning tree, a multiple of 4096. The lowest becomes the root
+    #[arg(long)]
+    priority: Option<u16>,
+    #[arg(long, conflicts_with = "priority")]
+    no_priority: bool,
 }
 
 fn main() -> ExitCode {
@@ -389,6 +408,9 @@ fn node_changes(a: &SetArgs) -> Result<Vec<NodeChange>> {
         out.push(NodeChange::File { path: path.into(), content: Some(content) });
     }
     out.extend(a.no_file.iter().map(|p| NodeChange::File { path: p.clone(), content: None }));
+    if a.no_priority || a.priority.is_some() {
+        out.push(NodeChange::Priority(a.priority));
+    }
     if out.is_empty() {
         return Err("nothing to set; see `networking-lab set --help`".into());
     }
@@ -566,9 +588,10 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Command::Move { file, node, x, y } => {
             edit(cli, file, vec![Edit::Move { node: node.clone(), to: Position { x: *x, y: *y } }])?;
         }
-        Command::Connect { file, nodes, name, subnet, external } => {
+        Command::Connect { file, nodes, name, subnet, external, vlan, vlans } => {
             let (nodes, name, subnets) = (nodes.clone(), name.clone(), subnet.clone());
-            edit(cli, file, vec![Edit::Connect { nodes, name, subnets, external: *external }])?;
+            let (external, vlan, vlans) = (*external, *vlan, vlans.clone());
+            edit(cli, file, vec![Edit::Connect { nodes, name, subnets, external, vlan, vlans }])?;
         }
         Command::Attach { file, link, node, address } => {
             let (link, node, addresses) = (link.clone(), node.clone(), address.clone());
@@ -578,8 +601,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             edit(cli, file, vec![Edit::Detach { link: link.clone(), node: node.clone() }])?;
         }
         Command::Disconnect { file, link } => edit(cli, file, vec![Edit::RemoveLink { link: link.clone() }])?,
-        Command::SetLink { file, link, subnet, external, address } => {
+        Command::SetLink { file, link, subnet, external, address, vlan, vlans } => {
             let mut changes = Vec::new();
+            if vlan.is_some() || !vlans.is_empty() {
+                changes.push(LinkChange::Vlans { vlan: *vlan, vlans: vlans.clone() });
+            }
             if !subnet.is_empty() {
                 changes.push(LinkChange::Subnets(subnet.clone()));
             }

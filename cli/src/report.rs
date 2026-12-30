@@ -4,7 +4,7 @@
 //! What the command line prints. Values in, text out.
 
 use networking_lab_core::packet::OSI;
-use networking_lab_core::{Family, Journey, Level, Plan};
+use networking_lab_core::{Family, Journey, Kind, Level, Plan};
 use networking_lab_engine::{Drift, Foreign, Path, Reach, Record, Seen};
 
 /// Columns as wide as their widest cell.
@@ -37,10 +37,14 @@ fn block(rows: &mut Vec<Vec<String>>, first: &[&str], columns: &[Vec<String>]) {
 }
 
 pub fn plan(plan: &Plan) -> String {
-    let mut links = vec![row(&["LINK", "KIND", "SUBNETS"])];
+    let mut links = vec![row(&["LINK", "KIND", "CARRIES"])];
     for n in &plan.networks {
         let kind = format!("{:?}{}", n.kind, if n.external { ", external" } else { "" }).to_lowercase();
-        block(&mut links, &[&n.name, &kind], &[n.subnets.iter().map(|s| s.to_string()).collect()]);
+        let carries = match &n.port {
+            Some(port) => vec![port.to_string()],
+            None => n.subnets.iter().map(|s| s.to_string()).collect(),
+        };
+        block(&mut links, &[&n.name, &kind], &[carries]);
     }
     let mut nodes = vec![row(&["NODE", "KIND", "INTERFACE", "ADDRESS", "ROUTES"])];
     for n in &plan.nodes {
@@ -105,10 +109,12 @@ pub fn status(seen: &Seen, drift: Option<&[Drift]>, foreign: Option<&[Foreign]>)
 /// A square of nodes. Each cell has a mark for IPv4 and one for IPv6.
 pub fn reach(plan: &Plan, reach: &[Reach]) -> String {
     let mut rows = vec![vec!["FROM \\ TO".to_string()]];
-    rows[0].extend(plan.nodes.iter().map(|n| n.name.clone()));
-    for from in &plan.nodes {
+    // A switch has no address to ping.
+    let nodes = || plan.nodes.iter().filter(|n| n.kind != Kind::Switch);
+    rows[0].extend(nodes().map(|n| n.name.clone()));
+    for from in nodes() {
         let mut cells = vec![from.name.clone()];
-        for to in &plan.nodes {
+        for to in nodes() {
             let mark = |family, yes: &str| {
                 let r = reach.iter().find(|r| r.from == from.name && r.to == to.name && r.family == family);
                 r.map_or("·", |r| if r.ok { yes } else { "x" }).to_string()

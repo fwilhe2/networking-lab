@@ -16,6 +16,10 @@
 //! - Docker refuses to assign the all-zeros address of an IPv6 subnet, which /127 needs.
 //! - An interface that is set down loses its IPv6 addresses and every route through it, and gets
 //!   neither back by itself. Its peers see no difference: a bridge is in between.
+//! - Docker makes no network without addresses, so one that only carries frames gets an IPv6
+//!   subnet nobody uses, and the addresses from it are taken away again.
+//! - The engine's bridge passes on frames with a VLAN tag, and those of the spanning tree
+//!   protocol. It keeps back what is sent to 01:80:c2:00:00:02 (LACP) and :0e (LLDP).
 //! - Podman refuses a subnet that any interface on the host already uses, docker's included.
 
 use std::collections::HashSet;
@@ -23,7 +27,7 @@ use std::net::IpAddr;
 
 use ipnet::IpNet;
 use networking_lab_core::{
-    Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Via,
+    Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Port, Via,
 };
 
 pub const LABEL_LAB: &str = "io.github.fwilhe2.networking-lab.lab";
@@ -152,6 +156,42 @@ fn mac(lab: &str, node: &str, link: &str) -> String {
     format!("02:{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}")
 }
 
+/// The bridge in a switch, which its ports belong to.
+pub const BRIDGE: &str = "br0";
+
+/// A subnet for docker, which insists on one. Private, and another for each link.
+fn placeholder(lab: &str, link: &str) -> String {
+    let [_, a, b, c, d, e, f, g] = hash(&format!("{lab}/{link}")).to_be_bytes();
+    format!("fd{a:02x}:{b:02x}{c:02x}:{d:02x}{e:02x}:{f:02x}{g:02x}::/64")
+}
+
+/// Makes a switch. No port is in any VLAN until it is told, and the spanning tree is as quick as
+/// its timers allow, which is eight seconds until a port forwards.
+fn bridge_command(priority: Option<u16>) -> Vec<String> {
+    let mut command = strings(&["ip", "link", "add", BRIDGE, "type", "bridge", "stp_state", "1"]);
+    command.extend(strings(&["forward_delay", "400", "hello_time", "100", "max_age", "600"]));
+    if let Some(p) = priority {
+        command.extend(["priority".into(), p.to_string()]);
+    }
+    command.extend(strings(&["vlan_filtering", "1", "vlan_default_pvid", "0"]));
+    command
+}
+
+/// Puts a port into the switch and its VLANs. It is a socket for a cable and speaks no IP.
+fn port_command(name: &str, port: &Port) -> Vec<String> {
+    let mut script = format!(
+        "ip link set {name} addrgenmode none && ip -6 addr flush dev {name} && \
+         ip link set {name} master {BRIDGE} up"
+    );
+    if let Some(v) = port.untagged {
+        script += &format!(" && bridge vlan add dev {name} vid {v} pvid untagged");
+    }
+    for v in &port.tagged {
+        script += &format!(" && bridge vlan add dev {name} vid {v}");
+    }
+    strings(&["sh", "-c", &script])
+}
+
 /// The subnets label a network carries when it matches the plan.
 pub fn subnets_label(net: &PlanNetwork) -> String {
     net.subnets.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")
@@ -185,14 +225,20 @@ fn address_command(verb: &str, address: IpNet, interface: &str) -> Vec<String> {
 /// interface that goes down and every route through it, so putting it back sets them again.
 /// Empty if the node is not on the link.
 pub fn plug_steps(plan: &Plan, node: &PlanNode, link: &str, on: bool) -> Vec<Step> {
-    let Some(i) = node.interface_on(link) else { return Vec::new() };
+    let Some(cable) = node.interface_on(link) else { return Vec::new() };
     let c = container_name(&plan.lab, &node.name);
     let state = if on { "up" } else { "down" };
-    let mut commands = vec![strings(&["ip", "link", "set", &i.name, state])];
+    let mut commands = vec![strings(&["ip", "link", "set", &cable.name, state])];
     if on {
-        commands.extend(i.addresses.iter().map(|a| address_command("replace", *a, &i.name)));
+        let all = || node.interfaces.iter().filter(|i| i.link == link);
+        for i in all() {
+            if i.tag.is_some() {
+                commands.push(strings(&["ip", "link", "set", &i.name, "up"]));
+            }
+            commands.extend(i.addresses.iter().map(|a| address_command("replace", *a, &i.name)));
+        }
         let through = |r: &&PlanRoute| match &r.via {
-            Via::Address(a) => i.addresses.iter().any(|n| n.contains(a)),
+            Via::Address(a) => all().flat_map(|i| &i.addresses).any(|n| n.contains(a)),
             Via::Outside(l) => l == link,
         };
         commands.extend(node.routes.iter().filter(through).map(|r| route_command(plan, r)));
@@ -236,6 +282,9 @@ impl Renderer<'_> {
 
     fn addressing(&self, net: &PlanNetwork) -> Addressing {
         let v4 = net.subnets.iter().any(|s| Family::of_net(*s) == Family::V4);
+        if net.port.is_some() {
+            return Addressing::Lab;
+        }
         if self.flavor == Flavor::Podman && !net.external && (!v4 || self.gateway_in_the_way(net)) {
             Addressing::Lab
         } else {
@@ -279,7 +328,16 @@ impl Renderer<'_> {
                 args.extend(["-o".into(), format!("com.docker.network.bridge.gateway_mode_{v}=isolated")]);
             }
         }
-        if addressing == Addressing::Lab {
+        if net.port.is_some() && self.flavor == Flavor::Nerdctl {
+            self.error(format!(
+                "{}: nobody has tried a switch on this engine; use podman or docker",
+                net.name
+            ));
+        }
+        if addressing == Addressing::Lab && self.flavor == Flavor::Docker {
+            let subnet = placeholder(&self.plan.lab, &net.name);
+            args.extend(strings(&["--ipv4=false", "--ipv6", "--subnet", &subnet]));
+        } else if addressing == Addressing::Lab {
             args.extend(strings(&["--ipam-driver", "none"]));
         } else {
             if self.flavor == Flavor::Docker && !has(Family::V4) {
@@ -304,7 +362,11 @@ impl Renderer<'_> {
             args.extend(["--label".into(), format!("{key}={value}")]);
         }
         args.push(name.clone());
-        let why = format!("{}: {}", net.name, subnets_label(net).replace(',', " and "));
+        let what = match &net.port {
+            Some(port) => port.to_string(),
+            None => subnets_label(net).replace(',', " and "),
+        };
+        let why = format!("{}: {what}", net.name);
         self.step(args, why, Role::CreateNetwork(name));
     }
 
@@ -342,12 +404,33 @@ impl Renderer<'_> {
         }
 
         let mut configure: Vec<(Vec<String>, String)> = Vec::new();
+        if node.kind == Kind::Switch {
+            configure
+                .push((bridge_command(node.priority), "a switch, with the spanning tree protocol".into()));
+        }
         for i in &node.interfaces {
+            if let Some(tag) = i.tag {
+                let (cable, _) = i.name.rsplit_once('.').expect("called after the interface it is on");
+                let add = ["ip", "link", "add", "link", cable, "name", &i.name, "type", "vlan", "id"];
+                let add = [strings(&add), vec![tag.to_string()]].concat();
+                configure.push((add, format!("a leg in VLAN {tag}")));
+                configure.push((strings(&["ip", "link", "set", &i.name, "up"]), format!("{} is on", i.name)));
+                configure.extend(
+                    i.addresses
+                        .iter()
+                        .map(|a| (address_command("replace", *a, &i.name), format!("{} is {a}", i.name))),
+                );
+                continue;
+            }
             let plan = self.plan;
             let net = plan.networks.iter().find(|n| n.name == i.link).expect("links become networks");
             let (addresses, after) = self.interface(node, net, i);
             args.extend(["--network".into(), self.attachment(&node.name, &i.link, &i.name, &addresses)]);
             configure.extend(after);
+        }
+        if node.kind == Kind::Switch {
+            let on = format!("ip link set {BRIDGE} addrgenmode none && ip link set {BRIDGE} up");
+            configure.push((strings(&["sh", "-c", &on]), "switched on".into()));
         }
         if node.interfaces.is_empty() {
             args.extend(strings(&["--network", "none"]));
@@ -396,9 +479,18 @@ impl Renderer<'_> {
         i: &PlanInterface,
     ) -> (Vec<IpAddr>, Vec<(Vec<String>, String)>) {
         let ip = |verb: &str, a: IpNet| address_command(verb, a, &i.name);
+        if let Some(port) = &i.port {
+            return (Vec::new(), vec![(port_command(&i.name, port), format!("{} is {port}", i.name))]);
+        }
         if self.addressing(net) == Addressing::Lab {
-            let add = i.addresses.iter().map(|a| (ip("replace", *a), format!("{} is {a}", i.name))).collect();
-            return (Vec::new(), add);
+            let mut first = Vec::new();
+            if self.flavor == Flavor::Docker {
+                let flush = strings(&["ip", "addr", "flush", "dev", &i.name, "scope", "global"]);
+                first.push((flush, format!("{} drops the address docker insists on", i.name)));
+            }
+            let add = i.addresses.iter().map(|a| (ip("replace", *a), format!("{} is {a}", i.name)));
+            first.extend(add);
+            return (Vec::new(), first);
         }
         let mut ask = Vec::new();
         let mut after = Vec::new();
@@ -665,6 +757,68 @@ mod tests {
         }
         let clash = text.replace("['r']", "{r='10.0.0.254'}");
         assert!(!art(&clash, Flavor::Podman).is_ok());
+    }
+
+    const VLANS: &str = include_str!("../../examples/vlans.toml");
+
+    #[test]
+    fn a_link_with_a_switch_only_carries_frames() {
+        let net = line(&lines(VLANS, Flavor::Podman), &["network create", "vlans-uplink1"]);
+        assert!(net.contains("--internal --ipam-driver none") && !net.contains("--subnet"), "{net}");
+        // Docker insists on a subnet. It gets one that is nobody's, and another for each link.
+        let l = lines(VLANS, Flavor::Docker);
+        let subnet = |link| {
+            let net = line(&l, &["network create", &format!("vlans-{link}")]);
+            assert!(net.contains("--ipv4=false --ipv6 --subnet fd"), "{net}");
+            net.split("--subnet ").nth(1).unwrap().split(' ').next().unwrap().parse::<IpNet>().unwrap()
+        };
+        assert_ne!(subnet("uplink1"), subnet("uplink2"));
+        line(&l, &["exec vlans-staff1 ip addr flush dev eth0 scope global"]);
+        assert!(!art(VLANS, Flavor::Nerdctl).is_ok(), "never tried there");
+    }
+
+    #[test]
+    fn a_switch_is_a_bridge_with_ports_in_vlans() {
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let l = lines(VLANS, flavor);
+            line(&l, &["exec vlans-sw1 ip link add br0 type bridge stp_state 1", "priority 4096"]);
+            assert!(!line(&l, &["exec vlans-sw2 ip link add br0"]).contains("priority"));
+            let trunk = line(&l, &["exec vlans-sw1 sh -c", "eth1 master br0"]);
+            assert!(
+                trunk.ends_with("vlan add dev eth1 vid 10 && bridge vlan add dev eth1 vid 20"),
+                "{trunk}"
+            );
+            let access = line(&l, &["exec vlans-sw1 sh -c", "eth3 master br0"]);
+            assert!(access.ends_with("bridge vlan add dev eth3 vid 10 pvid untagged"), "{access}");
+            let sw1 = line(&l, &["create --name vlans-sw1"]);
+            assert!(!sw1.contains("forward") && !sw1.contains("SYS_ADMIN"), "{sw1}");
+            assert!(!l.iter().any(|l| l.contains("vlans-sw1") && l.contains("/etc/hosts")));
+        }
+    }
+
+    #[test]
+    fn a_router_on_a_trunk_gets_a_leg_in_each_vlan() {
+        let l = lines(VLANS, Flavor::Podman);
+        let at = |has: &str| l.iter().position(|l| l.contains(has)).unwrap_or_else(|| panic!("{has}"));
+        let add = at("exec vlans-r1 ip link add link eth0 name eth0.10 type vlan id 10");
+        assert!(add < at("exec vlans-r1 ip link set eth0.10 up"));
+        assert!(add < at("exec vlans-r1 ip addr replace 10.90.10.1/24 dev eth0.10"));
+        let create = line(&l, &["create --name vlans-r1"]);
+        assert_eq!(create.matches("--network").count(), 1, "one cable: {create}");
+    }
+
+    #[test]
+    fn plugging_in_a_trunk_brings_back_every_leg() {
+        let p = plan(&VLANS.parse().unwrap());
+        let of = |node: &str, link, on| -> Vec<String> {
+            let steps = plug_steps(&p, p.node(node).unwrap(), link, on);
+            steps.iter().map(|s| s.args[2..].join(" ")).collect()
+        };
+        assert_eq!(of("r1", "r1-sw1", false), ["ip link set eth0 down"]);
+        let on = of("r1", "r1-sw1", true);
+        assert_eq!(on.len(), 7, "{on:#?}");
+        assert!(on.contains(&"ip addr replace 2001:db8:920::1/64 dev eth0.20".into()), "{on:#?}");
+        assert_eq!(of("sw1", "uplink1", true), ["ip link set eth1 up"]);
     }
 
     #[test]
