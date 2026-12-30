@@ -63,6 +63,14 @@ lab check "$file" --wait 40
 lab status "$file"
 lab exec "$file" pc ping -c1 2001:db8:502::80
 lab exec "$file" r1 vtysh -c "show ipv6 ospf6 neighbor"
+lab path "$file" pc web
+
+# Pull the cable between the routers. Nothing gets across until it is back in.
+lab unplug "$file" r1-r2
+! lab path "$file" pc web || exit 1
+lab plug "$file" r1-r2
+lab check "$file" --wait 40 > /dev/null
+
 lab inspect "$file" r1 > /dev/null
 lab logs "$file" r1 > /dev/null
 

@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Which way packets go between two nodes, and why they stop where they do.
+//!
+//! `traceroute` shows the way. Where it falls silent it says nothing about the reason, so the
+//! nodes are asked for theirs, from the last one that answered on: which way each would send the
+//! packet, and whether it knows a way back.
+
+use std::net::IpAddr;
+
+use networking_lab_core::{Family, Plan, PlanNode};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::engine::{EngineError, Output};
+
+/// One stop on the way.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hop {
+    /// None if nothing answered, or something that is not in the lab.
+    pub node: Option<String>,
+    /// The link it was reached over, where that is known.
+    pub link: Option<String>,
+    pub address: Option<IpAddr>,
+    /// There and back.
+    pub ms: Option<f64>,
+}
+
+/// The way from one node to another over one IP version.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Path {
+    pub from: String,
+    pub to: String,
+    pub family: Family,
+    pub address: IpAddr,
+    /// Without the node it starts from.
+    pub hops: Vec<Hop>,
+    pub reached: bool,
+    /// Why it was not reached, as a sentence.
+    pub reason: Option<String>,
+}
+
+/// Runs a command in a node: its name, and the words of the command.
+pub(crate) type Ask<'a> = dyn Fn(&str, &[&str]) -> Result<Output, EngineError> + Sync + 'a;
+
+/// Few probes at a time: a Linux router sends one host six ICMP errors in a row and then one a
+/// second, so many at once would leave the next question unanswered.
+pub(crate) fn trace(
+    plan: &Plan,
+    from: &PlanNode,
+    to: &PlanNode,
+    family: Family,
+    address: IpAddr,
+    ask: &Ask,
+) -> Result<Path, EngineError> {
+    let most = (plan.nodes.len() + 2).min(30).to_string();
+    let target = address.to_string();
+    let out = ask(&from.name, &["traceroute", "-n", "-q1", "-w1", "-N3", "-m", &most, &target])?;
+    if out.exit != 0 && !out.stderr.contains("unreachable") {
+        return Err(EngineError(format!("cannot look from {}: {}", from.name, out.stderr.trim())));
+    }
+    let (hops, reached) = read_trace(plan, &from.name, &out.stdout, address);
+    let mut path =
+        Path { from: from.name.clone(), to: to.name.clone(), family, address, hops, reached, reason: None };
+    if !reached {
+        path.reason = Some(reason(plan, &path, from, ask)?);
+    }
+    Ok(path)
+}
+
+fn read_trace(plan: &Plan, from: &str, text: &str, target: IpAddr) -> (Vec<Hop>, bool) {
+    let mut hops: Vec<Hop> = Vec::new();
+    let mut at = Some(from.to_string());
+    let mut reached = false;
+    for line in text.lines().skip(1) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let address = words.get(1).and_then(|w| w.parse::<IpAddr>().ok());
+        let refused = words.last().is_some_and(|w| w.starts_with('!'));
+        let node = address.and_then(|a| owner(plan, a)).map(|n| n.name.clone());
+        let link = match (&at, &node, address) {
+            (Some(a), Some(b), Some(address)) => shared_link(plan, a, b, address),
+            _ => None,
+        };
+        at.clone_from(&node);
+        hops.push(Hop { node, link, address, ms: words.get(2).and_then(|w| w.parse().ok()) });
+        reached |= address == Some(target) && !refused;
+    }
+    while hops.last().is_some_and(|h| h.address.is_none()) {
+        hops.pop();
+    }
+    (hops, reached)
+}
+
+fn owner(plan: &Plan, address: IpAddr) -> Option<&PlanNode> {
+    plan.nodes.iter().find(|n| n.interfaces.iter().any(|i| i.addresses.iter().any(|a| a.addr() == address)))
+}
+
+/// A router answers with the address of the side it was reached on, mostly. So between two nodes
+/// with several links it is the one with that address, if they share it.
+fn shared_link(plan: &Plan, a: &str, b: &str, address: IpAddr) -> Option<String> {
+    let (a, b) = (plan.node(a)?, plan.node(b)?);
+    let shared = || b.interfaces.iter().filter(|i| a.interface_on(&i.link).is_some());
+    let exact = shared().find(|i| i.addresses.iter().any(|n| n.addr() == address));
+    exact.or_else(|| shared().next()).map(|i| i.link.clone())
+}
+
+enum Route {
+    None,
+    Out {
+        interface: String,
+        gateway: Option<IpAddr>,
+    },
+    /// The node could not be asked.
+    Silent,
+}
+
+fn route(node: &str, to: IpAddr, ask: &Ask) -> Result<Route, EngineError> {
+    let out = ask(node, &["ip", "-j", "route", "get", &to.to_string()])?;
+    // 2 is what `ip` says when the kernel refuses. The engine's own refusals are others.
+    if out.exit == 2 {
+        return Ok(Route::None);
+    }
+    let answer: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
+    let Some(interface) = answer[0]["dev"].as_str() else { return Ok(Route::Silent) };
+    // `via` is an IPv6 router for an IPv4 packet.
+    let gateway = answer[0]["gateway"].as_str().or_else(|| answer[0]["via"]["host"].as_str());
+    Ok(Route::Out { interface: interface.into(), gateway: gateway.and_then(|g| g.parse().ok()) })
+}
+
+/// Follows the packet from the last node that answered, asking each for its way on and back.
+fn reason(plan: &Plan, path: &Path, from: &PlanNode, ask: &Ask) -> Result<String, EngineError> {
+    let target = path.address;
+    let source = from.address(path.family).expect("both speak this IP version");
+    let last = path.hops.iter().rev().find_map(|h| h.node.as_deref()).unwrap_or(&from.name);
+    let mut at = plan.node(last).expect("only nodes of the plan are named");
+    for _ in 0..=plan.nodes.len() {
+        let (interface, gateway) = match route(&at.name, target, ask)? {
+            Route::None => return Ok(format!("{} has no route to {target}", at.name)),
+            Route::Silent => return Ok(format!("{} is not running", at.name)),
+            Route::Out { interface, gateway } => (interface, gateway),
+        };
+        let towards = gateway.unwrap_or(target);
+        let link = at.interfaces.iter().find(|i| i.name == interface).map(|i| i.link.as_str());
+        let Some((link, next)) = link.and_then(|l| Some((l, neighbour(plan, at, l, towards, ask)?))) else {
+            return Ok(format!(
+                "{} sends it through {interface} to {towards}, and no node of the lab has that address there",
+                at.name
+            ));
+        };
+        let end = &next.interface_on(link).expect("a neighbour is on the link").name;
+        let out = ask(&next.name, &["ip", "-j", "link", "show", "dev", end])?;
+        let state: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
+        if out.exit != 0 {
+            return Ok(format!("{} is not running", next.name));
+        }
+        if !is_up(&state[0]) {
+            return Ok(format!("{} is unplugged from {link}", next.name));
+        }
+        if let Route::None = route(&next.name, source, ask)? {
+            return Ok(format!("{} has no route back to {source}", next.name));
+        }
+        if next.name == path.to {
+            return Ok(format!("{} sends it to {}, and no answer comes back", at.name, next.name));
+        }
+        at = next;
+    }
+    Ok("the routes lead in a circle".into())
+}
+
+/// Whether an interface is switched on, from `ip -j link` or `ip -j addr`.
+pub(crate) fn is_up(interface: &Value) -> bool {
+    interface["flags"].as_array().is_none_or(|f| f.iter().any(|f| f == "UP"))
+}
+
+/// Who has an address on a link. Routing protocols use link-local addresses, which the plan does
+/// not know, so where more than one node could be meant they are asked.
+fn neighbour<'p>(
+    plan: &'p Plan,
+    me: &PlanNode,
+    link: &str,
+    address: IpAddr,
+    ask: &Ask,
+) -> Option<&'p PlanNode> {
+    if let Some(n) = owner(plan, address) {
+        return n.interface_on(link).map(|_| n);
+    }
+    let local = matches!(address, IpAddr::V6(a) if a.is_unicast_link_local());
+    if !local {
+        return None;
+    }
+    let others: Vec<_> =
+        plan.nodes.iter().filter(|n| n.name != me.name && n.interface_on(link).is_some()).collect();
+    if let [only] = others[..] {
+        return Some(only);
+    }
+    others.into_iter().find(|n| {
+        let end = &n.interface_on(link).expect("just filtered").name;
+        let out = ask(&n.name, &["ip", "-j", "addr", "show", "dev", end]).ok();
+        let list: Value = out.and_then(|o| serde_json::from_str(&o.stdout).ok()).unwrap_or_default();
+        let addresses = list[0]["addr_info"].as_array().cloned().unwrap_or_default();
+        addresses.iter().any(|a| a["local"].as_str().and_then(|a| a.parse().ok()) == Some(address))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use networking_lab_core::plan;
+    use std::collections::HashMap;
+
+    /// A square of routers with a host at two corners. r1 to r4 goes through r2 or r3.
+    const SQUARE: &str = r#"
+        name = "square"
+        [nodes]
+        pc1 = { kind = "host" }
+        r1 = { kind = "router", routing = "ospf" }
+        r2 = { kind = "router", routing = "ospf" }
+        r3 = { kind = "router", routing = "ospf" }
+        srv = { kind = "host" }
+        [[links]]
+        name = "left"
+        subnet = ["10.1.0.0/24", "2001:db8:1::/64"]
+        members = ["pc1", "r1"]
+        [[links]]
+        name = "core"
+        kind = "segment"
+        subnet = ["10.2.0.0/24", "2001:db8:2::/64"]
+        members = ["r1", "r2", "r3"]
+        [[links]]
+        name = "spare"
+        subnet = ["10.3.0.0/24", "2001:db8:3::/64"]
+        members = ["r1", "r3"]
+        [[links]]
+        name = "right"
+        subnet = ["10.4.0.0/24", "2001:db8:4::/64"]
+        members = ["r3", "srv"]
+    "#;
+
+    fn say(exit: i32, stdout: &str, stderr: &str) -> Output {
+        Output { exit, stdout: stdout.into(), stderr: stderr.into() }
+    }
+
+    /// Answers by node and the first words of the question. What is not listed works.
+    fn look(family: Family, trace_says: Output, answers: &[(&str, &str, Output)]) -> Path {
+        let p = plan(&SQUARE.parse().unwrap());
+        assert!(p.is_ok(), "{:?}", p.diagnostics);
+        let answers: HashMap<_, _> = answers.iter().map(|(n, q, o)| ((*n, *q), o.clone())).collect();
+        let ask = |node: &str, words: &[&str]| {
+            if words[0] == "traceroute" {
+                return Ok(trace_says.clone());
+            }
+            let question = words[1..].join(" ").replace("-j ", "");
+            Ok(answers.get(&(node, question.as_str())).cloned().unwrap_or_else(|| match words[2] {
+                "link" => say(0, r#"[{"flags":["BROADCAST","UP"]}]"#, ""),
+                _ => say(0, r#"[{"dev":"eth0"}]"#, ""),
+            }))
+        };
+        let (from, to) = (p.node("pc1").unwrap(), p.node("srv").unwrap());
+        trace(&p, from, to, family, to.address(family).unwrap(), &ask).unwrap()
+    }
+
+    fn address(node: &str, link: &str, family: Family) -> String {
+        let p = plan(&SQUARE.parse().unwrap());
+        p.node(node).unwrap().interface_on(link).unwrap().address(family).unwrap().addr().to_string()
+    }
+
+    fn lines(all: &[&str]) -> Output {
+        let hops = all.iter().enumerate().map(|(i, l)| format!(" {}  {l}\n", i + 1));
+        say(0, &format!("traceroute to x\n{}", hops.collect::<String>()), "")
+    }
+
+    #[test]
+    fn each_hop_gets_its_node_and_the_link_it_came_over() {
+        for family in Family::ALL {
+            let a = |n, l| address(n, l, family);
+            let out = lines(&[
+                &format!("{}  0.175 ms", a("r1", "left")),
+                &format!("{}  0.092 ms", a("r3", "spare")),
+                &format!("{}  0.091 ms", a("srv", "right")),
+            ]);
+            let path = look(family, out, &[]);
+            assert!(path.reached && path.reason.is_none());
+            let seen: Vec<_> =
+                path.hops.iter().map(|h| (h.node.as_deref().unwrap(), h.link.as_deref().unwrap())).collect();
+            assert_eq!(seen, [("r1", "left"), ("r3", "spare"), ("srv", "right")]);
+            assert_eq!(path.hops[2].ms, Some(0.091));
+        }
+    }
+
+    #[test]
+    fn a_router_that_stays_silent_leaves_a_gap_but_not_an_end() {
+        let v4 = |n, l| address(n, l, Family::V4);
+        let out = lines(&[
+            &format!("{}  0.1 ms", v4("r1", "left")),
+            "*",
+            &format!("{}  0.1 ms", v4("srv", "right")),
+        ]);
+        let path = look(Family::V4, out, &[]);
+        assert!(path.reached);
+        assert_eq!(path.hops.len(), 3);
+        assert_eq!((&path.hops[1].node, &path.hops[2].link), (&None, &None));
+    }
+
+    #[test]
+    fn a_host_without_a_way_out_is_named() {
+        let to = address("srv", "right", Family::V4);
+        let nothing = say(1, "traceroute to x\n", "connect: Network is unreachable\n");
+        let none = say(2, "", "RTNETLINK answers: Network is unreachable\n");
+        let path = look(Family::V4, nothing, &[("pc1", &format!("route get {to}"), none)]);
+        assert!(path.hops.is_empty() && !path.reached);
+        assert_eq!(path.reason, Some(format!("pc1 has no route to {to}")));
+    }
+
+    #[test]
+    fn a_router_that_refuses_is_the_end_and_is_named() {
+        let to = address("srv", "right", Family::V6);
+        let out = lines(&[&format!("{}  0.080 ms !N", address("r1", "left", Family::V6))]);
+        let none = say(2, "", "RTNETLINK answers: Network is unreachable\n");
+        let path = look(Family::V6, out, &[("r1", &format!("route get {to}"), none)]);
+        assert_eq!(path.hops.len(), 1);
+        assert_eq!(path.reason, Some(format!("r1 has no route to {to}")));
+    }
+
+    /// The packet arrives and the answer does not, which looks just like a packet lost.
+    #[test]
+    fn a_missing_way_back_is_told_from_a_missing_way_there() {
+        let to = address("srv", "right", Family::V4);
+        let back = address("pc1", "left", Family::V4);
+        let out = lines(&[&format!("{}  0.1 ms", address("r1", "left", Family::V4)), "*", "*"]);
+        let on = format!(r#"[{{"dev":"eth2","gateway":"{}"}}]"#, address("r3", "spare", Family::V4));
+        let none = say(2, "", "RTNETLINK answers: Network is unreachable\n");
+        let r3 = say(0, r#"[{"dev":"eth2"}]"#, "");
+        let path = look(
+            Family::V4,
+            out,
+            &[
+                ("r1", &format!("route get {to}"), say(0, &on, "")),
+                ("r3", &format!("route get {to}"), r3),
+                ("srv", &format!("route get {back}"), none),
+            ],
+        );
+        assert_eq!(path.hops.len(), 1, "silence at the end is not a hop");
+        assert_eq!(path.reason, Some(format!("srv has no route back to {back}")));
+    }
+
+    #[test]
+    fn a_link_local_router_on_a_switch_is_found_by_asking() {
+        let to = address("srv", "right", Family::V6);
+        let out = lines(&[&format!("{}  0.1 ms", address("r1", "left", Family::V6))]);
+        let on = say(0, r#"[{"dev":"eth1","gateway":"fe80::3"}]"#, "");
+        let r3 = say(0, r#"[{"addr_info":[{"local":"fe80::3"}]}]"#, "");
+        let down = say(0, r#"[{"flags":["BROADCAST"]}]"#, "");
+        let path = look(
+            Family::V6,
+            out,
+            &[
+                ("r1", &format!("route get {to}"), on),
+                ("r3", "addr show dev eth0", r3),
+                ("r3", "link show dev eth0", down),
+            ],
+        );
+        assert_eq!(path.reason.as_deref(), Some("r3 is unplugged from core"));
+    }
+
+    #[test]
+    fn a_node_that_cannot_be_asked_is_not_running() {
+        let to = address("srv", "right", Family::V4);
+        let out = lines(&[&format!("{}  0.1 ms", address("r3", "core", Family::V4))]);
+        let on = say(0, r#"[{"dev":"eth2"}]"#, "");
+        let gone = say(255, "", "Error: container state improper");
+        let path = look(
+            Family::V4,
+            out,
+            &[("r3", &format!("route get {to}"), on), ("srv", "link show dev eth0", gone)],
+        );
+        assert_eq!(path.reason.as_deref(), Some("srv is not running"));
+    }
+
+    #[test]
+    fn a_circle_ends() {
+        let to = address("srv", "right", Family::V4);
+        let out = lines(&["*"]);
+        let via = |dev: &str, n, l| {
+            say(0, &format!(r#"[{{"dev":"{dev}","gateway":"{}"}}]"#, address(n, l, Family::V4)), "")
+        };
+        let path = look(
+            Family::V4,
+            out,
+            &[
+                ("pc1", &format!("route get {to}"), via("eth0", "r1", "left")),
+                ("r1", &format!("route get {to}"), via("eth1", "r2", "core")),
+                ("r2", &format!("route get {to}"), via("eth0", "r1", "core")),
+            ],
+        );
+        assert_eq!(path.reason.as_deref(), Some("the routes lead in a circle"));
+    }
+}

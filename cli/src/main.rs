@@ -192,6 +192,12 @@ enum Command {
         #[arg(long, default_value = "15")]
         wait: u64,
     },
+    /// Show which way packets go between two nodes, and where they stop
+    Path { file: PathBuf, from: String, to: String },
+    /// Pull a link's cables out of a running lab, or only one node's
+    Unplug { file: PathBuf, link: String, node: Option<String> },
+    /// Put unplugged cables back
+    Plug { file: PathBuf, link: String, node: Option<String> },
     /// Follow nodes as they start and stop
     Watch { lab: String },
     /// Open a terminal on a node (vtysh on a router), or run a command there
@@ -619,6 +625,26 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             if reach.iter().any(|r| !r.ok) {
                 return Ok(ExitCode::FAILURE);
             }
+        }
+        Command::Path { file, from, to } => {
+            let plan = good_plan(file)?;
+            let paths = Lab::new(find_engine(cli)?, &plan.lab).path(&plan, from, to)?;
+            if json {
+                print_json(&paths);
+            } else {
+                print(&report::paths(&paths));
+            }
+            if paths.iter().any(|p| !p.reached) {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Unplug { file, link, node } => {
+            let plan = good_plan(file)?;
+            Lab::new(find_engine(cli)?, &plan.lab).unplug(&plan, link, node.as_deref())?;
+        }
+        Command::Plug { file, link, node } => {
+            let plan = good_plan(file)?;
+            Lab::new(find_engine(cli)?, &plan.lab).plug(&plan, link, node.as_deref())?;
         }
         Command::Watch { lab } => {
             let (lab, _) = find_lab(cli, lab)?;

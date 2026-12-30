@@ -13,13 +13,17 @@
 //!   done only where the gateway would be in the way.
 //! - Podman quietly adds an IPv4 subnet to a network created with only an IPv6 one.
 //! - Docker refuses to assign the all-zeros address of an IPv6 subnet, which /127 needs.
+//! - An interface that is set down loses its IPv6 addresses and every route through it, and gets
+//!   neither back by itself. Its peers see no difference: a bridge is in between.
 //! - Podman refuses a subnet that any interface on the host already uses, docker's included.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
-use networking_lab_core::{Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, Via};
+use networking_lab_core::{
+    Diagnostic, Family, Kind, Plan, PlanInterface, PlanNetwork, PlanNode, PlanRoute, Via,
+};
 
 pub const LABEL_LAB: &str = "io.github.fwilhe2.networking-lab.lab";
 pub const LABEL_NODE: &str = "io.github.fwilhe2.networking-lab.node";
@@ -122,6 +126,56 @@ pub fn node_digest(node: &PlanNode) -> String {
 /// The subnets label a network carries when it matches the plan.
 pub fn subnets_label(net: &PlanNetwork) -> String {
     net.subnets.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// What sets a planned route, whatever was there before.
+fn route_command(plan: &Plan, route: &PlanRoute) -> Vec<String> {
+    let family = if route.family() == Family::V4 { "-4" } else { "-6" };
+    let dest = if route.dest.prefix_len() == 0 { "default".into() } else { route.dest.to_string() };
+    let via = match &route.via {
+        Via::Address(a) => *a,
+        Via::Outside(link) => {
+            let net = plan.networks.iter().find(|n| n.name == *link).expect("a planned link");
+            let subnet = net.subnets.iter().find(|s| Family::of_net(**s) == route.family());
+            gateway(*subnet.expect("the node has an address there"))
+        }
+    };
+    let mut command = strings(&["ip", family, "route", "replace", &dest, "via"]);
+    if route.family() == Family::V4 && via.is_ipv6() {
+        command.push("inet6".into());
+    }
+    command.push(via.to_string());
+    command
+}
+
+fn address_command(verb: &str, address: IpNet, interface: &str) -> Vec<String> {
+    strings(&["ip", "addr", verb, &address.to_string(), "dev", interface])
+}
+
+/// Pulls a node's cable out of a link or puts it back. The kernel drops the IPv6 addresses of an
+/// interface that goes down and every route through it, so putting it back sets them again.
+/// Empty if the node is not on the link.
+pub fn plug_steps(plan: &Plan, node: &PlanNode, link: &str, on: bool) -> Vec<Step> {
+    let Some(i) = node.interface_on(link) else { return Vec::new() };
+    let c = container_name(&plan.lab, &node.name);
+    let state = if on { "up" } else { "down" };
+    let mut commands = vec![strings(&["ip", "link", "set", &i.name, state])];
+    if on {
+        commands.extend(i.addresses.iter().map(|a| address_command("replace", *a, &i.name)));
+        let through = |r: &&PlanRoute| match &r.via {
+            Via::Address(a) => i.addresses.iter().any(|n| n.contains(a)),
+            Via::Outside(l) => l == link,
+        };
+        commands.extend(node.routes.iter().filter(through).map(|r| route_command(plan, r)));
+    }
+    let why = format!("{}: {} {link}", node.name, if on { "plugged into" } else { "unplugged from" });
+    let step = |command| Step {
+        args: [strings(&["exec", &c]), command].concat(),
+        why: why.clone(),
+        role: Role::Configure(c.clone()),
+        content: None,
+    };
+    commands.into_iter().map(step).collect()
 }
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -283,22 +337,7 @@ impl Renderer<'_> {
         self.step(strings(&["start", &c]), format!("start {}", node.name), Role::Start(c.clone()));
 
         for route in &node.routes {
-            let family = if route.family() == Family::V4 { "-4" } else { "-6" };
-            let dest = if route.dest.prefix_len() == 0 { "default".into() } else { route.dest.to_string() };
-            let via = match &route.via {
-                Via::Address(a) => *a,
-                Via::Outside(link) => {
-                    let net = self.plan.networks.iter().find(|n| n.name == *link).expect("a planned link");
-                    let subnet = net.subnets.iter().find(|s| Family::of_net(**s) == route.family());
-                    gateway(*subnet.expect("the node has an address there"))
-                }
-            };
-            let mut command = strings(&["ip", family, "route", "replace", &dest, "via"]);
-            if route.family() == Family::V4 && via.is_ipv6() {
-                command.push("inet6".into());
-            }
-            command.push(via.to_string());
-            configure.push((command, route.to_string()));
+            configure.push((route_command(self.plan, route), route.to_string()));
         }
         if !node.masquerade.is_empty() {
             let mut table = String::from(
@@ -322,7 +361,7 @@ impl Renderer<'_> {
         net: &PlanNetwork,
         i: &PlanInterface,
     ) -> (Vec<IpAddr>, Vec<(Vec<String>, String)>) {
-        let ip = |verb: &str, a: IpNet| strings(&["ip", "addr", verb, &a.to_string(), "dev", &i.name]);
+        let ip = |verb: &str, a: IpNet| address_command(verb, a, &i.name);
         if self.addressing(net) == Addressing::Lab {
             let add = i.addresses.iter().map(|a| (ip("replace", *a), format!("{} is {a}", i.name))).collect();
             return (Vec::new(), add);

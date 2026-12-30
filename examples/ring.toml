@@ -1,0 +1,34 @@
+# Two ways to the server: straight over r1-r3, or around through r2. Pull a cable of the running
+# lab and see the routers agree on the other way:
+#
+#   networking-lab unplug examples/ring.toml r1-r3
+#   networking-lab path examples/ring.toml pc1 srv
+#   networking-lab plug examples/ring.toml r1-r3
+name = "ring"
+
+[nodes]
+pc1 = { kind = "host" }
+r1  = { kind = "router", routing = "ospf" }
+r2  = { kind = "router", routing = "ospf" }
+r3  = { kind = "router", routing = "ospf" }
+srv = { kind = "host" }
+
+[[links]]
+subnet  = ["10.80.1.0/24", "2001:db8:801::/64"]
+members = ["pc1", "r1"]
+
+[[links]]
+subnet  = ["10.80.12.0/24", "2001:db8:812::/64"]
+members = ["r1", "r2"]
+
+[[links]]
+subnet  = ["10.80.23.0/24", "2001:db8:823::/64"]
+members = ["r2", "r3"]
+
+[[links]]
+subnet  = ["10.80.13.0/24", "2001:db8:813::/64"]
+members = ["r1", "r3"]
+
+[[links]]
+subnet  = ["10.80.3.0/24", "2001:db8:803::/64"]
+members = ["r3", "srv"]

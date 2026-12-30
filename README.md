@@ -102,7 +102,7 @@ Run it, and look around:
 networking-lab up my.toml
 networking-lab check my.toml           # does everyone reach everyone?
 networking-lab status my.toml
-networking-lab exec my.toml pc1 traceroute 10.0.2.2
+networking-lab path my.toml pc1 pc2    # which way packets go, and why they stop if they do
 networking-lab exec my.toml pc1        # a shell on the host
 networking-lab exec my.toml r1         # vtysh, a Cisco-like command line, on the router
 ```
@@ -114,8 +114,8 @@ networking-lab down my.toml
 ```
 
 More to start from in [`examples/`](examples): `demo`, `ospf` (routers that find their own routes),
-`old-and-new` (IPv4-only and IPv6-only hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet`
-(a way out).
+`ring` (two ways to the same server, so that one can break), `old-and-new` (IPv4-only and IPv6-only
+hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 
 ## Commands
 
@@ -125,6 +125,8 @@ More to start from in [`examples/`](examples): `demo`, `ospf` (routers that find
 | take it back | `undo`, `redo`, with the same `--session FILE` on every edit |
 | see what it means | `plan`, `files`, `render` |
 | run it | `up`, `status`, `check`, `watch`, `down`, `build` |
+| see which way packets go | `path` |
+| break it, and mend it | `unplug`, `plug` |
 | look inside | `exec`, `logs`, `inspect` |
 | see what was done | `log` |
 

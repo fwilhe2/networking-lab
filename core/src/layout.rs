@@ -285,6 +285,7 @@ mod tests {
             include_str!("../../examples/internet.toml"),
             include_str!("../../examples/old-and-new.toml"),
             include_str!("../../examples/ipv6-core.toml"),
+            include_str!("../../examples/ring.toml"),
             "name='t'\n[nodes]\na={}\nb={}\nc={}\nd={}\n[[links]]\nsubnet='10.0.0.0/24'\nmembers=['a','c']",
         ] {
             let t = read(text);

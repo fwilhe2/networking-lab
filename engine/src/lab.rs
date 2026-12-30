@@ -23,9 +23,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::engine::{Engine, EngineError, QUICK, SLOW};
+use crate::path::{Path, is_up, trace};
 use crate::render::{
     FILE, LABEL_DIGEST, LABEL_KIND, LABEL_LAB, LABEL_LINK, LABEL_NODE, LABEL_SUBNETS, Role, Step,
-    container_name, network_name, node_digest, render, subnets_label,
+    container_name, network_name, node_digest, plug_steps, render, subnets_label,
 };
 
 type Result<T = ()> = std::result::Result<T, EngineError>;
@@ -33,6 +34,8 @@ type Result<T = ()> = std::result::Result<T, EngineError>;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SeenInterface {
     pub name: String,
+    /// Whether its cable is in. [`Lab::unplug`] pulls it.
+    pub up: bool,
     /// Without link-local addresses, which every IPv6 interface has.
     pub addresses: Vec<IpNet>,
 }
@@ -229,6 +232,7 @@ impl Lab {
         let list: Vec<Value> = serde_json::from_str(&out.stdout).ok()?;
         let read = |i: &Value| SeenInterface {
             name: text(&i["ifname"]),
+            up: is_up(i),
             addresses: i["addr_info"]
                 .as_array()
                 .into_iter()
@@ -462,6 +466,68 @@ impl Lab {
         }
     }
 
+    /// Which way packets go from one node to another, over each IP version both have, and why
+    /// they stop where they do.
+    pub fn path(&self, plan: &Plan, from: &str, to: &str) -> Result<Vec<Path>> {
+        let find = |name: &str| {
+            plan.node(name).ok_or_else(|| EngineError(format!("no node called {name} in the topology")))
+        };
+        let (from, to) = (find(from)?, find(to)?);
+        if from.name == to.name {
+            return Err(EngineError(format!("{} does not need a way to itself", from.name)));
+        }
+        let ask = |node: &str, command: &[&str]| {
+            let container = container_name(&self.name, node);
+            self.engine.read(&strings(&[&["exec", &container], command].concat()))
+        };
+        let shared = Family::ALL.into_iter().filter(|f| from.address(*f).is_some());
+        let shared: Vec<_> = shared.filter_map(|f| Some((f, to.address(f)?))).collect();
+        if shared.is_empty() {
+            return Err(EngineError(format!("{} and {} share no IP version", from.name, to.name)));
+        }
+        thread::scope(|s| {
+            let look = |(family, address)| s.spawn(move || trace(plan, from, to, family, address, &ask));
+            let threads: Vec<_> = shared.into_iter().map(look).collect();
+            threads.into_iter().map(|t| t.join().expect("tracing does not panic")).collect()
+        })
+    }
+
+    /// Pulls a link's cables out of the nodes that run, or only out of the named one. A node
+    /// that is started again has them back in.
+    pub fn unplug(&self, plan: &Plan, link: &str, node: Option<&str>) -> Result {
+        self.set_plugs(plan, link, node, false)
+    }
+
+    /// Puts cables back, and with them the addresses and routes that went when they were pulled.
+    pub fn plug(&self, plan: &Plan, link: &str, node: Option<&str>) -> Result {
+        self.set_plugs(plan, link, node, true)
+    }
+
+    fn set_plugs(&self, plan: &Plan, link: &str, node: Option<&str>, on: bool) -> Result {
+        if !plan.networks.iter().any(|n| n.name == link) {
+            return Err(EngineError(format!("no link called {link} in the topology")));
+        }
+        let on_link = || plan.nodes.iter().filter(|n| n.interface_on(link).is_some());
+        if let Some(n) = node.filter(|name| !on_link().any(|n| n.name == *name)) {
+            return Err(EngineError(format!("{n} is not on {link}")));
+        }
+        let there = self.nodes(&self.selector(), false)?;
+        let runs = |name: &str| there.iter().any(|n| n.name == name && n.is_running());
+        let ends: Vec<_> = on_link().filter(|n| node.is_none_or(|name| n.name == name)).collect();
+        if !ends.iter().any(|n| runs(&n.name)) {
+            return Err(EngineError(match node {
+                Some(n) => format!("{n} is not running"),
+                None => format!("no node on {link} is running"),
+            }));
+        }
+        for n in ends.into_iter().filter(|n| runs(&n.name)) {
+            for step in plug_steps(plan, n, link, on) {
+                self.run(&step)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Calls back, on another thread, whenever a node starts, stops or disappears.
     pub fn watch(&self, mut tell: impl FnMut(Event) + Send + 'static) -> Result<Watch> {
         let label = format!("label={}", self.selector());
@@ -595,7 +661,12 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
         let Some(interfaces) = &n.interfaces else { continue };
         for i in &node.interfaces {
             let none = Vec::new();
-            let has = interfaces.iter().find(|s| s.name == i.name).map_or(&none, |s| &s.addresses);
+            let there = interfaces.iter().find(|s| s.name == i.name);
+            if there.is_some_and(|s| !s.up) {
+                say(what, format!("{} is unplugged from {}", i.name, i.link));
+                continue;
+            }
+            let has = there.map_or(&none, |s| &s.addresses);
             for family in Family::ALL {
                 let there: Vec<_> = has.iter().filter(|a| Family::of_net(**a) == family).collect();
                 let list = there.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" and ");
@@ -643,7 +714,9 @@ mod tests {
               "build "*) echo "$3" >> "$d/built" ;;
               "pull "*) [ ! -f "$d/nopull" ] && echo "$2" >> "$d/built" ;;
               "cp "*) cat "$2" >> "$d/copied" ;;
-              "exec "*) cat "$d/$2.exec" 2>/dev/null; [ ! -f "$d/$2.fails" ] ;;
+              "exec "*) grep -qsx "$2" "$d/stopped" && { echo "not running" >&2; exit 255; }
+                case "$3" in traceroute) cat "$d/$2.trace"; exit 0 ;; esac
+                cat "$d/$2.exec" 2>/dev/null; [ ! -f "$d/$2.fails" ] ;;
               "events "*) cat "$d/events"; sleep 20 ;;
             esac"#;
         let engine = Engine::at(&stub(dir, "podman", body), None).unwrap();
@@ -875,6 +948,108 @@ mod tests {
         };
         assert!(to("pc1", Family::V4).ok && to("pc1", Family::V6).ok);
         assert!(!reach.iter().any(|r| r.to == "pc2" && r.ok));
+    }
+
+    /// What the kernel leaves of an interface that is set down: IPv4 stays, IPv6 is gone.
+    fn unplug_r1_eth1(dir: &Path) {
+        let file = dir.join("demo-r1.exec");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let (up, _) = text.split_once(r#"{"ifname":"eth1""#).unwrap();
+        let down = r#"{"ifname":"eth1","flags":["BROADCAST","MULTICAST"],"addr_info":[
+            {"family":"inet","local":"10.0.2.1","prefixlen":24,"scope":"global"}]}]"#;
+        std::fs::write(file, format!("{up}{down}")).unwrap();
+    }
+
+    #[test]
+    fn an_unplugged_cable_is_seen_and_called_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = demo();
+        put_r1(dir.path(), "running", &node_digest(p.node("r1").unwrap()));
+        unplug_r1_eth1(dir.path());
+        let seen = lab(dir.path()).observe().unwrap();
+        let interfaces = seen.node("r1").unwrap().interfaces.as_ref().unwrap();
+        assert_eq!(interfaces.iter().map(|i| i.up).collect::<Vec<_>>(), [true, false]);
+        let text = drift_text(&p, &seen);
+        assert!(text.contains("r1: eth1 is unplugged from r1-pc2"), "{text}");
+        assert!(!text.contains("lost its address"), "the reason is said, not what follows from it: {text}");
+    }
+
+    fn put_all(dir: &Path) {
+        put_r1(dir, "running", "x");
+        let one = std::fs::read_to_string(dir.join("abc.json")).unwrap();
+        let one = one.trim_start_matches('[').trim_end_matches(']');
+        let all: Vec<_> =
+            ["pc1", "r1", "pc2"].iter().map(|n| one.replace("r1\"", &format!("{n}\""))).collect();
+        std::fs::write(dir.join("abc.json"), format!("[{}]", all.join(","))).unwrap();
+    }
+
+    #[test]
+    fn unplugging_pulls_every_end_or_the_named_one() {
+        let dir = tempfile::tempdir().unwrap();
+        put_all(dir.path());
+        let l = lab(dir.path());
+        l.unplug(&demo(), "r1-pc2", None).unwrap();
+        l.unplug(&demo(), "pc1-r1", Some("r1")).unwrap();
+        assert_eq!(
+            changes(dir.path()),
+            [
+                "exec demo-r1 ip link set eth1 down",
+                "exec demo-pc2 ip link set eth0 down",
+                "exec demo-r1 ip link set eth0 down",
+            ]
+        );
+        for (link, node, says) in
+            [("zz", None, "no link called zz"), ("pc1-r1", Some("pc2"), "not on pc1-r1")]
+        {
+            let err = l.unplug(&demo(), link, node).unwrap_err().to_string();
+            assert!(err.contains(says), "{err}");
+        }
+    }
+
+    #[test]
+    fn plugging_in_brings_back_what_went_with_the_cable() {
+        let dir = tempfile::tempdir().unwrap();
+        put_all(dir.path());
+        lab(dir.path()).plug(&demo(), "r1-pc2", Some("pc2")).unwrap();
+        assert_eq!(
+            changes(dir.path()),
+            [
+                "exec demo-pc2 ip link set eth0 up",
+                "exec demo-pc2 ip addr replace 10.0.2.2/24 dev eth0",
+                "exec demo-pc2 ip addr replace 2001:db8:2::2/64 dev eth0",
+                "exec demo-pc2 ip -4 route replace default via 10.0.2.1",
+                "exec demo-pc2 ip -6 route replace default via 2001:db8:2::1",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_running_nodes_have_a_cable_to_pull() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let l = lab(dir.path());
+        l.unplug(&demo(), "pc1-r1", None).unwrap();
+        assert_eq!(changes(dir.path()), ["exec demo-r1 ip link set eth0 down"]);
+        let err = l.unplug(&demo(), "pc1-r1", Some("pc1")).unwrap_err().to_string();
+        assert!(err.contains("pc1 is not running"), "{err}");
+    }
+
+    #[test]
+    fn a_path_is_traced_over_each_shared_family() {
+        let dir = tempfile::tempdir().unwrap();
+        put_all(dir.path());
+        std::fs::write(dir.path().join("demo-pc1.trace"), "to\n 1  10.0.1.1  0.1 ms\n 2  10.0.2.2  0.2 ms\n")
+            .unwrap();
+        let l = lab(dir.path());
+        let paths = l.path(&demo(), "pc1", "pc2").unwrap();
+        assert_eq!(paths.iter().map(|p| p.family).collect::<Vec<_>>(), Family::ALL);
+        assert!(paths[0].reached && !paths[1].reached, "{paths:?}");
+        assert!(l.path(&demo(), "pc1", "zz").unwrap_err().to_string().contains("no node called zz"));
+        assert!(l.path(&demo(), "pc1", "pc1").is_err());
+
+        std::fs::write(dir.path().join("stopped"), "demo-pc1\n").unwrap();
+        let err = l.path(&demo(), "pc1", "pc2").unwrap_err().to_string();
+        assert!(err.contains("cannot look from pc1"), "{err}");
     }
 
     #[test]

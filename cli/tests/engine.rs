@@ -137,3 +137,50 @@ fn an_external_link_leads_out() {
     let out = lab.exec("pc1", &["curl", "-4sS", "-m", "15", "-o", "/dev/null", "http://1.1.1.1"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// The nodes on the way over each IP version, or the reason it ends.
+fn ways(lab: &Lab, from: &str, to: &str) -> Vec<String> {
+    let out = lab.raw(&["--format", "json", "path", lab.path(), from, to]);
+    let paths: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let way = |p: &serde_json::Value| match p["reason"].as_str() {
+        Some(reason) => reason.split(" to ").next().unwrap().to_string(),
+        None => {
+            let nodes = p["hops"].as_array().unwrap().iter();
+            nodes.map(|h| h["node"].as_str().unwrap_or("?")).collect::<Vec<_>>().join(" ")
+        }
+    };
+    paths.as_array().unwrap().iter().map(way).collect()
+}
+
+#[test]
+fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "ring");
+    // Routes keep changing for a moment after everyone is reached.
+    let settles = |from, to, wanted: &str| {
+        for _ in 0..30 {
+            if ways(&lab, from, to) == [wanted, wanted] {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        assert_eq!(ways(&lab, from, to), [wanted, wanted]);
+    };
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["check", lab.path(), "--wait", "40"]);
+    settles("pc1", "srv", "r1 r3 srv");
+
+    lab.ok(&["unplug", lab.path(), "r1-r3"]);
+    settles("pc1", "srv", "r1 r2 r3 srv");
+    let status = lab.ok(&["status", lab.path()]);
+    assert!(status.contains("r3: eth1 is unplugged from r1-r3"), "{status}");
+    lab.ok(&["unplug", lab.path(), "pc1-r1", "pc1"]);
+    settles("pc1", "srv", "pc1 has no route");
+
+    lab.ok(&["plug", lab.path(), "pc1-r1"]);
+    lab.ok(&["plug", lab.path(), "r1-r3"]);
+    settles("pc1", "srv", "r1 r3 srv");
+    let status = lab.ok(&["status", lab.path()]);
+    assert!(status.contains("Matches the topology"), "{status}");
+}

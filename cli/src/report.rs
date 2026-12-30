@@ -3,7 +3,7 @@
 //! What the command line prints. Values in, text out.
 
 use networking_lab_core::{Family, Level, Plan};
-use networking_lab_engine::{Drift, Foreign, Reach, Record, Seen};
+use networking_lab_engine::{Drift, Foreign, Path, Reach, Record, Seen};
 
 /// Columns as wide as their widest cell.
 pub fn table(rows: &[Vec<String>]) -> String {
@@ -73,7 +73,7 @@ pub fn status(seen: &Seen, drift: Option<&[Drift]>, foreign: Option<&[Foreign]>)
                 if n.is_running() { n.status.clone() } else { format!("{} ({})", n.status, n.exit_code) };
             let (mut names, mut addresses) = (Vec::new(), Vec::new());
             for i in n.interfaces.iter().flatten() {
-                names.push(i.name.clone());
+                names.push(if i.up { i.name.clone() } else { format!("{} (unplugged)", i.name) });
                 addresses.extend(i.addresses.iter().map(|a| a.to_string()));
                 names.resize(names.len().max(addresses.len()), String::new());
                 addresses.resize(names.len(), String::new());
@@ -124,6 +124,28 @@ pub fn reach(plan: &Plan, reach: &[Reach]) -> String {
         "{}\n4, 6: answers over IPv4, IPv6   x: no answer   ·: one of the two does not speak it\n",
         table(&rows)
     )
+}
+
+/// One line for each node on the way, and why it ends where it does.
+pub fn paths(paths: &[Path]) -> String {
+    let one = |p: &Path| {
+        let mut out = format!("{}: {} to {}\n", p.family, p.from, p.to);
+        let mut rows = vec![vec![String::new(), p.from.clone()]];
+        for hop in &p.hops {
+            let node = match (&hop.node, hop.address) {
+                (Some(n), _) => n,
+                (None, Some(_)) => "outside",
+                (None, None) => "no answer",
+            };
+            let link = hop.link.as_ref().map_or(String::new(), |l| format!("over {l}"));
+            let address = hop.address.map_or(String::new(), |a| a.to_string());
+            let ms = hop.ms.map_or(String::new(), |ms| format!("{ms:.2} ms"));
+            rows.push(vec![String::new(), node.to_string(), address, link, ms]);
+        }
+        out += &table(&rows);
+        out + &p.reason.as_ref().map_or(String::new(), |r| format!("  x  {r}\n"))
+    };
+    paths.iter().map(one).collect::<Vec<_>>().join("\n")
 }
 
 pub fn log(records: &[Record]) -> String {
