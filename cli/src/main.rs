@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ipnet::IpNet;
+use networking_lab_core::journey::MAX_FRAMES;
 use networking_lab_core::{
     App, Command as Verb, Edit, Family, Journey, Kind, LinkChange, NodeChange, Plan, Position, Route,
     Routing, Traffic,
@@ -466,6 +467,7 @@ fn packets(
     plan: &Plan,
     node: Option<&str>,
     command: &[String],
+    all: bool,
     tell: impl Fn(&[Journey], u64),
 ) -> Result<ExitCode> {
     /// The nodes speak for themselves, and one may be slower to say what it saw.
@@ -483,14 +485,18 @@ fn packets(
         into.lock().unwrap().add(f);
     })?;
     let outside = |link: &str| plan.networks.iter().any(|n| n.name == link && n.external);
-    let now = || seen.lock().unwrap().clone();
+    let now = || {
+        let traffic = seen.lock().unwrap().clone();
+        let shown = traffic.journeys(outside).into_iter().filter(|j| all || !j.housekeeping);
+        (shown.collect::<Vec<_>>(), traffic.is_full())
+    };
     if let Some(argv) = argv {
         let mut program = std::process::Command::new(&argv[0]);
         // What it prints is not part of the answer.
         let status = program.args(&argv[1..]).stdin(Stdio::null()).stdout(std::io::stderr()).status()?;
         std::thread::sleep(SETTLED);
         drop(capture);
-        let journeys = now().journeys(outside);
+        let (journeys, _) = now();
         tell(&journeys, journeys.first().map_or(0, |j| j.hops[0].at));
         return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
     }
@@ -498,16 +504,16 @@ fn packets(
     loop {
         std::thread::sleep(SETTLED);
         let time = SystemTime::now().duration_since(UNIX_EPOCH)?.saturating_sub(SETTLED).as_micros() as u64;
-        let traffic = now();
+        let (journeys, full) = now();
         let new = |j: &Journey| j.hops[0].at > told && j.hops[0].at <= time;
-        let journeys: Vec<_> = traffic.journeys(outside).into_iter().filter(new).collect();
+        let journeys: Vec<_> = journeys.into_iter().filter(new).collect();
         if let (Some(first), Some(last)) = (journeys.first(), journeys.last()) {
             start = if start == 0 { first.hops[0].at } else { start };
             told = last.hops[0].at;
             tell(&journeys, start);
         }
-        if traffic.is_full() {
-            return Err(format!("stopped after {} frames", traffic.len()).into());
+        if full {
+            return Err(format!("stopped after {MAX_FRAMES} frames").into());
         }
     }
 }
@@ -718,14 +724,11 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         Command::Packets { file, all, layers, node, command } => {
             let plan = good_plan(file)?;
             let lab = Lab::new(find_engine(cli)?, &plan.lab);
-            return packets(&lab, &plan, node.as_deref(), command, |journeys, start| {
-                let shown: Vec<_> = journeys.iter().filter(|j| *all || !j.housekeeping).cloned().collect();
-                match json {
-                    true => shown.iter().for_each(|j| {
-                        print(&(serde_json::to_string(j).expect("plain data") + "\n"));
-                    }),
-                    false => print(&report::journeys(&shown, start, *layers)),
-                }
+            return packets(&lab, &plan, node.as_deref(), command, *all, |journeys, start| match json {
+                true => journeys.iter().for_each(|j| {
+                    print(&(serde_json::to_string(j).expect("plain data") + "\n"));
+                }),
+                false => print(&report::journeys(journeys, start, *layers)),
             });
         }
         Command::Watch { lab } => {

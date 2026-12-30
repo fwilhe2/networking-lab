@@ -216,6 +216,8 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
             assert!(seen.iter().any(|s| s == want), "{want} is not in {seen:#?}");
         }
     }
+    let text = lab.ok(&["packets", lab.path(), "pc1", "bash", "-c", "sleep 2; ping -c1 srv"]);
+    assert!(text.trim_start().starts_with("0.000 ms"), "hidden greetings do not start the clock: {text}");
     let left = lab.exec("r1", &["pgrep", "tcpdump"]);
     assert!(left.stdout.is_empty(), "tcpdump outlives the command that wanted it");
 
