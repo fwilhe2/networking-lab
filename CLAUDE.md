@@ -14,6 +14,7 @@ scripts/install-deps.sh                               # everything needed, on De
 scripts/check.sh                                      # what CI runs without an engine
 cargo test -p networking-lab-core edit                # one crate, one module
 cargo run -- plan examples/demo.toml
+scripts/run.sh                                        # the window, on a sample that uses everything
 NETWORKING_LAB_TEST_ENGINE=podman cargo test --test engine
 ```
 

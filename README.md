@@ -65,9 +65,12 @@ It needs GTK 4.12 and libadwaita 1.5, with their development packages to build i
 `libgtk-4-dev libadwaita-1-dev` on Debian and Ubuntu.
 
 ```sh
-cargo install --locked --path ui_gtk
-networking-lab-gtk examples/demo.toml
+scripts/run.sh                          # build it and open a sample network
+scripts/run.sh gtk examples/demo.toml   # or a file of your own
 ```
+
+`cargo install --locked --path ui_gtk` puts `networking-lab-gtk` in `~/.cargo/bin`, for
+`networking-lab-gtk FILE` from anywhere.
 
 Drag from the dot on a node to pull a cable, press Start, and double-click a node for a terminal. Both
 programs work on the same files and the same labs, at the same time.
