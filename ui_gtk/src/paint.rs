@@ -465,6 +465,11 @@ impl Pen<'_> {
                 let text = host_part(address);
                 let (w, _) = self.set_text(&text, 11.0, false);
                 let along = TILE / dx.abs().max(dy.abs()) + 7.0 + dx.abs() * w / 2.0 + dy.abs() * 8.0;
+                // Downwards the name of the node comes first.
+                let along = along + if dy > 0.5 { 36.0 * dy } else { 0.0 };
+                if along > far * 0.6 {
+                    continue;
+                }
                 let across = 9.0 + side.0.abs() * w / 2.0;
                 let q =
                     at(p.x + dx * along + side.0 * way * across, p.y + dy * along + side.1 * way * across);
