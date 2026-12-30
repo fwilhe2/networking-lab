@@ -745,7 +745,7 @@ mod tests {
     /// An engine that answers from files in `dir`, and writes what it is asked to `calls`.
     fn lab(dir: &Path) -> Lab {
         let body = r#"
-            d=$(dirname "$0"); echo "$*" >> "$d/calls"
+            d=$(dirname "$0"); printf '%s\n' "$*" >> "$d/calls"
             case "$1 $2" in
               "ps "*) cat "$d/ps" 2>/dev/null || true ;;
               "network ls") cat "$d/networks" 2>/dev/null || true ;;
