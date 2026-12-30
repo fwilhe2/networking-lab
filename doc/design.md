@@ -379,6 +379,14 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 
 ### Phase 4 and later, each optional
 
+- More kinds of device than host and router. First a **server** that runs something worth reaching: a web
+  server (Caddy), a proxy or load balancer (Envoy), then DNS, DHCP and LDAP (§5.5). A kind would bring
+  its image, a default configuration that can be edited like a router's, a drawing of its own, and a
+  check that its service answers. Images stay Debian stable; Envoy is not in Debian, so where its
+  package comes from has to be decided first. This also answers **OQ-12**.
+- Larger, realistic networks in `examples/`: a small company (office, server network, DMZ, way out), two
+  sites joined over a provider, a data centre with leaves and spines, a home with a provider's router.
+  Each says in a comment what it shows and what to break. Those with servers wait for the kinds above.
 - App-owned wiring as an opt-in (§5.2): /31, link up/down, `tc netem`, capture.
 - Plain-namespace backend (§5.3).
 - Kubernetes backend, client-side (§6).

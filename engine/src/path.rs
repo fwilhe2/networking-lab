@@ -85,6 +85,10 @@ fn read_trace(plan: &Plan, from: &str, text: &str, target: IpAddr) -> (Vec<Hop>,
         let address = words.get(1).and_then(|w| w.parse::<IpAddr>().ok());
         let refused = words.last().is_some_and(|w| w.starts_with('!'));
         let node = address.and_then(|a| owner(plan, a)).map(|n| n.name.clone());
+        if refused && node.as_deref() == Some(from) {
+            // Its own kernel gave up. Nothing went anywhere.
+            continue;
+        }
         let link = match (&at, &node, address) {
             (Some(a), Some(b), Some(address)) => shared_link(plan, a, b, address),
             _ => None,
@@ -149,11 +153,11 @@ fn reason(plan: &Plan, path: &Path, from: &PlanNode, ask: &Ask) -> Result<String
         };
         let towards = gateway.unwrap_or(target);
         let link = at.interfaces.iter().find(|i| i.name == interface).map(|i| i.link.as_str());
-        let Some((link, next)) = link.and_then(|l| Some((l, neighbour(plan, at, l, towards, ask)?))) else {
-            return Ok(format!(
-                "{} sends it through {interface} to {towards}, and no node of the lab has that address there",
-                at.name
-            ));
+        let Some(link) = link else {
+            return Ok(format!("{} sends it out through {interface}, which is not in the topology", at.name));
+        };
+        let Some(next) = neighbour(plan, at, link, towards, ask) else {
+            return Ok(format!("{} looks for {towards} on {link}, and it is not there", at.name));
         };
         let end = &next.interface_on(link).expect("a neighbour is on the link").name;
         let out = ask(&next.name, &["ip", "-j", "link", "show", "dev", end])?;
@@ -349,6 +353,18 @@ mod tests {
         );
         assert_eq!(path.hops.len(), 1, "silence at the end is not a hop");
         assert_eq!(path.reason, Some(format!("srv has no route back to {back}")));
+    }
+
+    /// The wrong netmask: the host asks its own cable for someone far away, and in the end says
+    /// itself that nobody answered.
+    #[test]
+    fn a_host_that_looks_on_the_wrong_link_is_not_a_hop_to_itself() {
+        let to = address("srv", "right", Family::V4);
+        let out = lines(&[&format!("{}  399.12 ms !H", address("pc1", "left", Family::V4))]);
+        let path =
+            look(Family::V4, out, &[("pc1", &format!("route get {to}"), say(0, r#"[{"dev":"eth0"}]"#, ""))]);
+        assert!(path.hops.is_empty(), "{:?}", path.hops);
+        assert_eq!(path.reason, Some(format!("pc1 looks for {to} on left, and it is not there")));
     }
 
     #[test]
