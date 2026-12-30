@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Florian Wilhelm
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# core/tests/third_party.rs rewrites its list and fails when a dependency moved, so a pull request of
+# Dependabot could never be green by itself. This commits the new list on its branch.
+#
+# - A run that Dependabot sets off has a token that can only read, but it gets Dependabot's secrets.
+#   PUSH_TOKEN is one: a fine-grained token for this repository with `Contents: read and write`
+#   only. A push with it starts CI on the new commit.
+# - `regenerate` compiles the new crates, whose build scripts run, so it gets no secret. `commit`
+#   holds the token and runs nothing from the pull request.
+# - The `if` lets in only what Dependabot opened and pushed itself. Never widen it.
+#
+# Without the token, or after other pull requests fell behind: scripts/third-party.sh.
+name: Third-party list for Dependabot
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-third-party-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    # `github.actor` alone is spoofable; here it only narrows the non-spoofable author check.
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'dependabot/') # zizmor: ignore[bot-conditions]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      # The test rewrites the file as it fails, so the failure is the expected outcome here.
+      - run: cargo test --locked -p networking-lab-core --test third_party || true
+      - id: diff
+        run: |
+          if git diff --quiet -- core/src/third_party/data.rs; then
+            echo "third-party list already current"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-data
+          path: core/src/third_party/data.rs
+          retention-days: 1
+
+  commit:
+    needs: regenerate
+    if: needs.regenerate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-data
+          path: ${{ runner.temp }}/third-party
+      # The push fast-forwards the SHA that was built, so a branch that moved in between makes it
+      # fail rather than overwrite.
+      - name: Commit the regenerated list
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          TOKEN: ${{ secrets.PUSH_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::PUSH_TOKEN is not among Dependabot's secrets. Run scripts/third-party.sh instead."
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/third-party/data.rs" core/src/third_party/data.rs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add core/src/third_party/data.rs
+          git commit -m "Regenerate the third-party list"
+          git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
