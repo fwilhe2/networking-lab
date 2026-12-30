@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use ipnet::IpNet;
 use networking_lab_core::layout::{self, GRID};
 use networking_lab_core::{App, Link, LinkKind, Plan, Position, Topology};
+use networking_lab_engine::Path;
 
 /// Half the side of a node's tile.
 pub const TILE: f64 = 28.0;
@@ -84,6 +85,15 @@ impl Camera {
     }
 }
 
+/// A straight piece of the way packets take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leg {
+    pub from: Position,
+    pub to: Position,
+    /// False where something in between did not answer, so that how they got there is not known.
+    pub known: bool,
+}
+
 /// The document, read once and laid out.
 pub struct Scene {
     pub topology: Topology,
@@ -122,6 +132,26 @@ impl Scene {
 
     pub fn links(&self) -> impl Iterator<Item = (&Link, Position)> {
         self.topology.links.iter().zip(self.hubs.iter().copied())
+    }
+
+    /// The way of a path through the drawing, and the last node on it that is known.
+    pub fn legs(&self, path: &Path) -> (Vec<Leg>, String) {
+        let mut legs = Vec::new();
+        let mut last = path.from.clone();
+        for hop in &path.hops {
+            let Some(node) = &hop.node else { continue };
+            let (Some(from), Some(to)) = (self.places.get(&last), self.places.get(node)) else { continue };
+            let hub = hop.link.as_ref().and_then(|l| self.links().find(|(link, _)| link.name == *l));
+            match hub {
+                Some((_, hub)) => {
+                    legs.push(Leg { from: *from, to: hub, known: true });
+                    legs.push(Leg { from: hub, to: *to, known: true });
+                }
+                None => legs.push(Leg { from: *from, to: *to, known: false }),
+            }
+            last.clone_from(node);
+        }
+        (legs, last)
     }
 
     /// The node whose dot is here.
@@ -272,5 +302,38 @@ mod tests {
         ] {
             assert_eq!(host_part(address.parse().unwrap()), want);
         }
+    }
+
+    #[test]
+    fn a_path_follows_the_cables_and_jumps_only_where_nobody_answered() {
+        use networking_lab_core::Family;
+        use networking_lab_engine::Hop;
+        let app = App::new();
+        app.open(include_str!("../../examples/demo.toml")).unwrap();
+        let s = Scene::new(&app);
+        let hop = |node: Option<&str>, link: Option<&str>| Hop {
+            node: node.map(String::from),
+            link: link.map(String::from),
+            address: None,
+            ms: None,
+        };
+        let path = |hops| Path {
+            from: "pc1".into(),
+            to: "pc2".into(),
+            family: Family::V6,
+            address: "2001:db8::1".parse().unwrap(),
+            hops,
+            reached: true,
+            reason: None,
+        };
+        let (legs, last) =
+            s.legs(&path(vec![hop(Some("r1"), Some("pc1-r1")), hop(Some("pc2"), Some("r1-pc2"))]));
+        assert_eq!((legs.len(), last.as_str()), (4, "pc2"));
+        assert_eq!((legs[0].from, legs[0].to), (s.places["pc1"], s.hubs[0]));
+        assert!(legs.windows(2).all(|w| w[0].to == w[1].from) && legs.iter().all(|l| l.known));
+
+        let (legs, _) = s.legs(&path(vec![hop(None, None), hop(Some("pc2"), None)]));
+        assert_eq!(legs, [Leg { from: s.places["pc1"], to: s.places["pc2"], known: false }]);
+        assert_eq!(s.legs(&path(vec![])), (vec![], "pc1".to_string()));
     }
 }

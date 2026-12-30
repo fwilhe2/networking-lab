@@ -40,6 +40,14 @@ pub struct Path {
     pub reason: Option<String>,
 }
 
+impl Path {
+    /// The nodes on the way, the first one included.
+    pub fn nodes(&self) -> Vec<&str> {
+        let hops = self.hops.iter().filter_map(|h| h.node.as_deref());
+        std::iter::once(self.from.as_str()).chain(hops).collect()
+    }
+}
+
 /// Runs a command in a node: its name, and the words of the command.
 pub(crate) type Ask<'a> = dyn Fn(&str, &[&str]) -> Result<Output, EngineError> + Sync + 'a;
 

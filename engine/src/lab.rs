@@ -96,6 +96,8 @@ pub struct Drift {
     /// The node or link concerned.
     pub what: String,
     pub message: String,
+    /// It is a pulled cable: plugging it in mends it, and no node has to be made again.
+    pub unplugged: bool,
 }
 
 /// A container the lab did not make.
@@ -615,10 +617,22 @@ fn parse_event(line: &str) -> Option<Event> {
     Some(Event { node: node.to_string(), action: action.to_string() })
 }
 
+/// The ends that are pulled out: a link and a node on it.
+pub fn unplugged(plan: &Plan, seen: &Seen) -> BTreeSet<(String, String)> {
+    let down = |node: &str, interface: &str| {
+        let interfaces = seen.node(node).and_then(|n| n.interfaces.as_ref());
+        interfaces.into_iter().flatten().any(|i| i.name == interface && !i.up)
+    };
+    let ends = plan.nodes.iter().flat_map(|n| n.interfaces.iter().map(move |i| (n, i)));
+    ends.filter(|(n, i)| down(&n.name, &i.name)).map(|(n, i)| (i.link.clone(), n.name.clone())).collect()
+}
+
 /// Where reality differs from the plan.
 pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
     let mut out = Vec::new();
-    let mut say = |what: &str, message: String| out.push(Drift { what: what.to_string(), message });
+    let mut say = |what: &str, message: String| {
+        out.push(Drift { what: what.to_string(), message, unplugged: false });
+    };
 
     for net in &plan.networks {
         let name = network_name(&plan.lab, &net.name);
@@ -663,7 +677,7 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
             let none = Vec::new();
             let there = interfaces.iter().find(|s| s.name == i.name);
             if there.is_some_and(|s| !s.up) {
-                say(what, format!("{} is unplugged from {}", i.name, i.link));
+                // Said below, and not what is missing because of it.
                 continue;
             }
             let has = there.map_or(&none, |s| &s.addresses);
@@ -685,6 +699,10 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
             say(&n.name, format!("is {} but not in the topology", n.status));
         }
     }
+    out.extend(unplugged(plan, seen).into_iter().map(|(link, node)| {
+        let interface = plan.node(&node).and_then(|n| n.interface_on(&link)).map_or("", |i| &i.name);
+        Drift { message: format!("{interface} is unplugged from {link}"), what: node, unplugged: true }
+    }));
     out
 }
 
@@ -971,6 +989,8 @@ mod tests {
         assert_eq!(interfaces.iter().map(|i| i.up).collect::<Vec<_>>(), [true, false]);
         let text = drift_text(&p, &seen);
         assert!(text.contains("r1: eth1 is unplugged from r1-pc2"), "{text}");
+        assert_eq!(drift(&p, &seen).iter().filter(|d| d.unplugged).count(), 1);
+        assert_eq!(unplugged(&p, &seen), BTreeSet::from([("r1-pc2".to_string(), "r1".to_string())]));
         assert!(!text.contains("lost its address"), "the reason is said, not what follows from it: {text}");
     }
 

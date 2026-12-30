@@ -63,10 +63,13 @@ commands! {
     Down       Lab  "down"       "Stop Lab"       "Remove the lab's containers and networks";
     Status     Lab  "status"     "Status"         "Show what is running and how it differs from the plan";
     Check      Lab  "check"      "Check"          "Ping between all nodes over IPv4 and IPv6";
+    Unplug     Lab  "unplug"     "Unplug"         "Pull a link's cables out of the running lab";
+    Plug       Lab  "plug"       "Plug In"        "Put a link's cables back";
     Watch      Lab  "watch"      "Watch"          "Follow changes as they happen";
     Log        Lab  "log"        "Command Log"    "List the engine commands that were run";
     Build      Lab  "build"      "Build Images"   "Build the project's images";
     Exec       Node "exec"       "Terminal"       "Open a terminal on a node, or run a command there";
+    Path       Node "path"       "Show Path"      "Show which way packets go to another node, and where they stop";
     Inspect    Node "inspect"    "Inspect"        "Show everything the engine knows about a node";
     Logs       Node "logs"       "Logs"           "Show a node's output";
     Files      Node "files"      "Files"          "Show the files placed in a node";

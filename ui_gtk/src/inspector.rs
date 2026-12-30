@@ -314,6 +314,12 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
     let Some(link) = scene.link(name) else { return };
     let set = |change: LinkChange| Edit::SetLink { link: name.to_string(), change };
 
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    for verb in menu::LINK.concat() {
+        actions.append(&button(verb.label(), verb, &["pill"]));
+    }
+    page.append(&actions);
+
     let general = group(page, "");
     let subnets: Vec<_> = link.subnets.iter().map(|s| s.to_string()).collect();
     let (u, l) = (ui.clone(), name.to_string());
@@ -346,9 +352,13 @@ fn link(ui: &Rc<Ui>, scene: &Scene, name: &str, page: &gtk::Box) {
             Err(e) => u.toast(&e),
         });
         let (u, edit) = (ui.clone(), Edit::Detach { link: name.to_string(), node: m.node.clone() });
-        row.add_suffix(&small_button("list-remove-symbolic", &format!("Unplug {}", m.node), move || {
-            u.edit(vec![edit.clone()]);
-        }));
+        row.add_suffix(&small_button(
+            "list-remove-symbolic",
+            &format!("Take {} Off This Link", m.node),
+            move || {
+                u.edit(vec![edit.clone()]);
+            },
+        ));
         members.add(&row);
     }
 

@@ -67,6 +67,8 @@ Five promises, each of which can be checked:
 | rename, change, address | in the inspector, which applies on Enter |
 | place a file in a node | the plus beside Files. A generated one becomes yours when you change it |
 | look inside | double-click a running node for a terminal, or use its menu |
+| see which way packets go | Show Path… in a node's menu, or press P, then click another node |
+| break the network | Unplug in the menu of a cable or in its inspector, and Plug In to mend it |
 | leave a terminal | `exit`, or Ctrl+Shift+L for the keyboard alone |
 
 A cable being pulled lights up everything it may land on, and nothing else.
@@ -85,6 +87,10 @@ closes. One that never worked stays and says why, and so does a log whose node s
 - **Cables carry their subnets in the middle** and each end's host part where it plugs in: `.1` above the
   cable for IPv4, `::1` below it for IPv6. The parts that are the same are written once.
 - **A switch is a small box, and the outside is a cloud.** Neither is a node, so neither has a tile.
+- **A path is one line for each IP version,** marked 4 and 6, on the cables the packets take. While one is
+  shown the addresses step back. Where it ends there is a cross, and the bar below says why in words.
+  It is asked again every three seconds, so a change made in a terminal moves the line too.
+- **An unplugged cable is dotted** and says so.
 - **Colours are libadwaita's,** in light and dark. Red is only for what is wrong.
 - **Text is the system font.** Commands and files are monospace.
 
@@ -104,6 +110,7 @@ The shell adds no rule. What building it showed to be missing went below it:
 | `menu.rs` | how each `Command` is reached, and GNOME's accelerators, as data |
 | `scene.rs` | the camera, what is under the pointer, snapping. No widget |
 | `paint.rs` | the drawing, with Pango on cairo. No display needed |
+| `path_bar.rs` | the bar of a path: from where to where, and its lines in words |
 | `inspector.rs` | the panel for a node, a link or the lab |
 | `file_editor.rs` | the dialog for one file placed in a node |
 | `drawer.rs` | the commands, terminals and logs below the drawing |
@@ -120,17 +127,17 @@ The shell adds no rule. What building it showed to be missing went below it:
 3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
 4. **Look inside.** Terminals in the window (VTE), and logs that follow.
 5. **Settle in.** A Flatpak, and releases. CI builds packages for Debian, Ubuntu and Fedora from every push.
-6. **Show the state of the network.** Suggestions are below; nothing of it is built.
+6. **Show the state of the network.** Paths and unplugging are built. The other suggestions below are not.
 
 ## Showing the state of the network
 
-The window says which containers run, and after Check who answers whom. It does not say *why* something
-does not answer, or what changed. These are suggestions, sketched here:
+The window says which containers run, and after Check who answers whom. It says *why* something does not
+answer only for one path at a time, and not what changed. These are suggestions, sketched here:
 
 ![Four sketches: routing, path, traffic and a timeline](network-state.svg)
 
 The drawing shows **one view at a time**, chosen at the top. All at once would hide the network behind its
-own numbers. Addresses is what there is today.
+own numbers. Addresses and Path are what there is today.
 
 | View | Answers | Asked of the nodes |
 |---|---|---|
@@ -152,17 +159,18 @@ All of these answered in a real lab with OSPF on podman, in 0.1 to 0.2 seconds e
 - Nodes are only asked while a view that needs it is open.
 - The asking belongs in `engine`, so that `networking-lab path LAB pc1 srv` can print the same.
 
-**Order.** Path first: it explains the most, and is asked for once, so nothing has to keep polling. Then
-Routing, then What happened, which needs the answers of Routing. Traffic last.
-
-**What makes it worth looking at** is being able to break something: unplug a cable of a running lab, and
-watch the network find another way. Without that, every view shows a network at rest.
+**Order.** Path is built, and so is what makes any of it worth looking at: unplugging a cable of a running
+lab, and watching the network find another way. Next is Routing, then What happened, which needs the
+answers of Routing. Traffic last. With a third view, the switch at the top is worth its space.
 
 ## Gaps
 
 - A lab can only be renamed while it is stopped, because its containers carry the name.
 - The images for a whole kind of node (`[images]`) are only changed in the file.
 - One thing is selected at a time.
+- Unplug pulls every end of a link. Only one end, as with `networking-lab unplug FILE LINK NODE`, is for
+  the command line.
+- A cable pulled in a terminal shows with the next change, or while a path is shown when that moves.
 - The drawing uses libadwaita's blue, not the accent colour of the system.
 - The window is at least 560 pixels wide.
 - Images are pulled and built without progress in the window. It shows which command runs.

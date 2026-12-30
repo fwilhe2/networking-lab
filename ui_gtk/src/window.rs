@@ -4,7 +4,7 @@
 //! and what is kept here is only how it is being looked at.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use libadwaita as adw;
 use libadwaita::gtk::{self, gdk, gio, glib};
 use networking_lab_core::{App, Command, Edit, Kind, Level, Observer, Position, Topology, edit, layout};
-use networking_lab_engine::{Reach, Seen, drift, render};
+use networking_lab_engine::{self as engine, Reach, Seen, drift, render, unplugged};
 
 use adw::prelude::*;
 
@@ -24,6 +24,7 @@ use crate::inspector;
 use crate::lab::{News, Runner};
 use crate::menu::{self, CanvasKey, Own, Place, Verb};
 use crate::paint::{self, Cable, Look, Palette, Word};
+use crate::path_bar::PathBar;
 use crate::scene::{Camera, Guides, Scene, Target};
 
 pub const APP_ID: &str = "io.github.fwilhe2.NetworkingLab";
@@ -35,10 +36,14 @@ const SIGTERM: i32 = 15;
 const DRAG: f64 = 6.0;
 /// How long Check waits for routing protocols to settle.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// How often a path that is shown is looked at again. A router answers this often without
+/// holding back.
+const AGAIN: Duration = Duration::from_secs(3);
 
-const EXAMPLES: [(&str, &str); 5] = [
+const EXAMPLES: [(&str, &str); 6] = [
     ("Two hosts and a router", include_str!("../../examples/demo.toml")),
     ("Routers that find their own routes", include_str!("../../examples/ospf.toml")),
+    ("Two ways to the same server", include_str!("../../examples/ring.toml")),
     ("A way out to the internet", include_str!("../../examples/internet.toml")),
     ("IPv4-only and IPv6-only hosts", include_str!("../../examples/old-and-new.toml")),
     ("IPv4 across an IPv6-only core", include_str!("../../examples/ipv6-core.toml")),
@@ -106,6 +111,11 @@ pub struct Ui {
     seen: RefCell<Option<Seen>>,
     words: RefCell<HashMap<String, Word>>,
     reach: RefCell<Vec<Reach>>,
+    unplugged: RefCell<BTreeSet<(String, String)>>,
+    path_bar: PathBar,
+    paths: RefCell<Vec<engine::Path>>,
+    /// Counts the questions about a path, so that a late answer to an old one is dropped.
+    path_asked: Cell<u64>,
     busy: RefCell<Option<&'static str>>,
     /// Someone is asking the engine now, and whether to ask again after.
     looking: Cell<bool>,
@@ -165,6 +175,9 @@ impl Ui {
             self.selected.replace(None);
         }
         self.hover.replace(None);
+        if !self.path_bar.fits(&scene.topology) {
+            self.end_path();
+        }
         *self.scene.borrow_mut() = scene;
         self.refresh();
     }
@@ -203,6 +216,16 @@ impl Ui {
             Some(Target::Node(n)) => seen.as_ref().and_then(|s| s.node(n)),
             _ => None,
         };
+        let out = self.unplugged.borrow();
+        // Whether each cable of the selected link is in, at the nodes that run.
+        let plugs: Vec<bool> = match &selected {
+            Some(Target::Link(l)) => {
+                let runs = |n: &str| seen.as_ref().and_then(|s| s.node(n)).is_some_and(|n| n.is_running());
+                let ends = scene.link(l).into_iter().flat_map(|l| &l.members).filter(|m| runs(&m.node));
+                ends.map(|m| !out.contains(&(l.clone(), m.node.clone()))).collect()
+            }
+            _ => Vec::new(),
+        };
         for (command, enabled) in [
             (Command::Undo, self.app.can_undo()),
             (Command::Redo, self.app.can_redo()),
@@ -215,6 +238,9 @@ impl Ui {
             (Command::Remove, node_selected),
             (Command::Files, node_selected && errors.is_empty()),
             (Command::Exec, made.is_some_and(|n| n.is_running())),
+            (Command::Path, made.is_some_and(|n| n.is_running()) && nodes > 1 && errors.is_empty()),
+            (Command::Unplug, idle && plugs.contains(&true)),
+            (Command::Plug, idle && plugs.contains(&false)),
             (Command::Logs, made.is_some()),
             (Command::Inspect, made.is_some()),
         ] {
@@ -241,7 +267,8 @@ impl Ui {
         }));
 
         let differs = seen.as_ref().filter(|_| there && idle && errors.is_empty());
-        let differs = differs.map_or(0, |s| drift(&scene.plan, s).len());
+        // A pulled cable was pulled by someone, and the drawing shows it.
+        let differs = differs.map_or(0, |s| drift(&scene.plan, s).iter().filter(|d| !d.unplugged).count());
         if let Some(first) = errors.first() {
             self.banner.set_title(&first.message);
             self.banner.set_button_label((errors.len() > 1).then_some("Show All"));
@@ -264,7 +291,12 @@ impl Ui {
             Some(Target::Node(n)) => word(n).unwrap_or_else(|| "Not running".into()),
             Some(Target::Link(l)) => {
                 let network = seen.as_ref().is_some_and(|s| s.networks.iter().any(|n| n.link == *l));
-                if network { "Network is there".into() } else { "Not running".into() }
+                match plugs.iter().filter(|p| !**p).count() {
+                    _ if !network => "Not running".into(),
+                    0 => "Network is there".into(),
+                    n if n == plugs.len() => "Unplugged".into(),
+                    _ => "Partly unplugged".into(),
+                }
             }
             None => match nodes {
                 0 => "Nothing drawn yet".into(),
@@ -348,6 +380,8 @@ impl Ui {
         let cable = self.cable.borrow();
         let landed = self.landed.borrow();
         let reach = self.reach.borrow();
+        let paths = self.paths.borrow();
+        let unplugged = self.unplugged.borrow();
         let look = Look {
             selected: selected.as_ref(),
             hover: hover.as_ref(),
@@ -355,6 +389,8 @@ impl Ui {
             guides: self.guides.get(),
             words: Some(&words),
             reach: &reach,
+            paths: &paths,
+            unplugged: Some(&unplugged),
             landed: landed.as_ref().map(|(n, t)| (n.as_str(), *t)),
             focused: self.area.has_focus(),
         };
@@ -570,6 +606,10 @@ impl Ui {
                     (n.name.clone(), Word { text, running })
                 });
                 ui.words.replace(words.collect());
+                ui.unplugged.replace(seen.iter().flat_map(|s| unplugged(&ui.app.plan(), s)).collect());
+                if seen.as_ref().is_none_or(|s| s.is_empty()) {
+                    ui.end_path();
+                }
                 if ui.seen.replace(seen.clone()) != seen {
                     // What answered before may not now.
                     ui.reach.replace(Vec::new());
@@ -675,6 +715,78 @@ impl Ui {
         self.work("Pinging…", "The Lab Could Not Be Checked", Box::pin(check));
     }
 
+    /// Pulls the cables of the selected link, or puts them back.
+    fn set_plugs(self: &Rc<Self>, on: bool) {
+        let Some(Target::Link(link)) = self.selected.borrow().clone() else { return };
+        let (ui, plan) = (self.clone(), self.app.plan());
+        let work = async move {
+            let change = move |l: &engine::Lab| match on {
+                true => l.plug(&plan, &link, None),
+                false => l.unplug(&plan, &link, None),
+            };
+            ui.runner.ask(&ui.app.topology().name, change).await
+        };
+        match on {
+            true => self.work("Plugging in…", "The Cable Was Not Plugged In", Box::pin(work)),
+            false => self.work("Unplugging…", "The Cable Was Not Unplugged", Box::pin(work)),
+        }
+    }
+
+    /// Opens the bar for a path from the selected node. The next node clicked is where it goes.
+    fn begin_path(self: &Rc<Self>) {
+        let Some(Target::Node(from)) = self.selected.borrow().clone() else { return };
+        let nodes: Vec<String> = self.scene.borrow().topology.nodes.keys().cloned().collect();
+        self.path_bar.open(&nodes, &from);
+        self.show_path();
+    }
+
+    fn end_path(&self) {
+        self.path_asked.set(self.path_asked.get() + 1);
+        self.paths.replace(Vec::new());
+        self.path_bar.root.set_visible(false);
+        self.area.queue_draw();
+    }
+
+    /// Asks for the path the bar names, and again as long as it is shown: a network finds other
+    /// ways, and that is the point of looking.
+    fn show_path(self: &Rc<Self>) {
+        let asked = self.path_asked.get() + 1;
+        self.path_asked.set(asked);
+        self.paths.replace(Vec::new());
+        self.area.queue_draw();
+        let Some((from, to)) = self.path_bar.ends() else { return };
+        self.path_bar.wait();
+        let ui = self.clone();
+        self.spawn(async move {
+            let mut before = None;
+            while ui.path_asked.get() == asked {
+                if !ui.window.is_suspended() {
+                    let (plan, from, to) = (ui.app.plan(), from.clone(), to.clone());
+                    let lab = plan.lab.clone();
+                    let look = move |l: &engine::Lab| l.path(&plan, &from, &to);
+                    let answer = match before {
+                        None => ui.runner.ask(&lab, look).await,
+                        // Not logged, or the log would hold little else.
+                        Some(_) => ui.runner.ask_quietly(&lab, look).await,
+                    };
+                    if ui.path_asked.get() != asked {
+                        return;
+                    }
+                    ui.path_bar.show(&answer);
+                    let paths = answer.unwrap_or_default();
+                    let way: Vec<_> = paths.iter().map(|p| (p.nodes().join(" "), p.reason.clone())).collect();
+                    // Something happened, perhaps in a terminal: a cable pulled, a node stopped.
+                    if before.replace(way.clone()).is_some_and(|b| b != way) {
+                        ui.look();
+                    }
+                    ui.paths.replace(paths);
+                    ui.area.queue_draw();
+                }
+                glib::timeout_future(AGAIN).await;
+            }
+        });
+    }
+
     /// Runs a verb on the selected node.
     async fn on_node(self: Rc<Self>, verb: Command) -> Result<(), String> {
         let Some(Target::Node(node)) = self.selected.borrow().clone() else { return Ok(()) };
@@ -758,7 +870,7 @@ impl Ui {
                     self.drawer.print(&format!("{}\n{how}\n", r.stderr.trim_end()));
                 }
                 // A new container is worth showing before the last one is there.
-                if r.command.contains(" start ") || r.command.contains(" rm ") {
+                if [" start ", " rm ", " ip link set "].iter().any(|w| r.command.contains(w)) {
                     self.look();
                 }
             }
@@ -781,6 +893,8 @@ impl Ui {
         self.drop_cable();
         self.words.replace(HashMap::new());
         self.reach.replace(Vec::new());
+        self.unplugged.replace(BTreeSet::new());
+        self.end_path();
         self.seen.replace(None);
         self.set_file(file, disk);
         self.changed();
@@ -986,6 +1100,9 @@ impl Ui {
                     ui.toast(&e);
                 }
             }),
+            Command::Path => self.begin_path(),
+            Command::Unplug => self.set_plugs(false),
+            Command::Plug => self.set_plugs(true),
             Command::Rename => {
                 self.split.set_show_sidebar(true);
                 if let Some(entry) = &*self.name_entry.borrow() {
@@ -1078,6 +1195,9 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
     let overlay = gtk::Overlay::builder().child(&area).build();
     overlay.add_overlay(&empty);
     overlay.add_overlay(&tools);
+
+    let path_bar = PathBar::new();
+    overlay.add_overlay(&path_bar.root);
 
     let banner = adw::Banner::new("");
     banner.set_use_markup(false);
@@ -1199,6 +1319,10 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
         seen: RefCell::default(),
         words: RefCell::default(),
         reach: RefCell::default(),
+        unplugged: RefCell::default(),
+        path_bar,
+        paths: RefCell::default(),
+        path_asked: Cell::default(),
         busy: RefCell::default(),
         looking: Cell::default(),
         look_again: Cell::default(),
@@ -1211,6 +1335,8 @@ pub fn build(application: &adw::Application, app: Arc<App>, file: Option<PathBuf
     wire_actions(&ui, application);
     wire_tools(&ui, &tools);
     wire_drawing(&ui);
+    let (asked, ended) = (ui.clone(), ui.clone());
+    ui.path_bar.connect(move || asked.show_path(), move || ended.end_path());
     wire_pointer(&ui);
     wire_keys(&ui);
     wire_news(&ui, heard);
@@ -1354,7 +1480,12 @@ fn wire_pointer(ui: &Rc<Ui>) {
             }
             _ => Drag::Pan { last: (0.0, 0.0), moved: false },
         };
-        if !matches!(next, Drag::Cable) && under.is_some() {
+        if let Some(Target::Node(node)) = &under
+            && begun.path_bar.aims()
+            && !matches!(next, Drag::Cable)
+        {
+            begun.path_bar.aim_at(node);
+        } else if !matches!(next, Drag::Cable) && under.is_some() {
             begun.select(under);
         }
         begun.drag.replace(Some(next));
@@ -1495,15 +1626,22 @@ impl Ui {
 
     fn menu_at(self: &Rc<Self>, x: f64, y: f64) {
         let under = self.scene.borrow().target_at(self.world(x, y));
-        let Some(Target::Node(_)) = under else { return self.select(under) };
+        let verbs: &[&[Verb]] = match under {
+            Some(Target::Node(_)) => &menu::NODE,
+            Some(Target::Link(_)) => &menu::LINK,
+            None => return self.select(None),
+        };
         self.select(under);
-        let menu = gtk::PopoverMenu::from_model(Some(&inspector::sections(&menu::NODE)));
+        let menu = gtk::PopoverMenu::from_model(Some(&inspector::sections(verbs)));
         menu.set_parent(&self.overlay);
         menu.set_has_arrow(false);
         menu.set_halign(gtk::Align::Start);
         menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         // Its action runs after it closes, and needs it to be in the window still.
-        menu.connect_closed(|m| {
+        let area = self.area.clone();
+        menu.connect_closed(move |m| {
+            // Before the action, which may give the keyboard to a terminal or a field.
+            area.grab_focus();
             let m = m.clone();
             glib::idle_add_local_once(move || m.unparent());
         });
@@ -1527,9 +1665,15 @@ fn wire_keys(ui: &Rc<Ui>) {
                     pressed.edit(vec![Edit::Move { node, to }]);
                 }
             }
+            CanvasKey::Path => {
+                // Through its action, which knows whether it can be done now.
+                let id = Verb::Lab(Command::Path).id();
+                gio::prelude::ActionGroupExt::activate_action(&pressed.window, id, None);
+            }
             CanvasKey::Remove => pressed.remove_selected(),
             CanvasKey::Open => pressed.open_node(),
             CanvasKey::Cancel if pressed.cable.borrow().is_some() => pressed.drop_cable(),
+            CanvasKey::Cancel if pressed.path_bar.root.is_visible() => pressed.end_path(),
             CanvasKey::Cancel => pressed.select(None),
         }
         glib::Propagation::Stop

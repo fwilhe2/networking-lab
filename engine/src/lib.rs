@@ -8,6 +8,8 @@ pub mod path;
 pub mod render;
 
 pub use engine::{CommandObserver, Engine, EngineError, Output, Record};
-pub use lab::{Drift, Event, Foreign, Lab, Reach, Seen, SeenInterface, SeenNetwork, SeenNode, Watch, drift};
+pub use lab::{
+    Drift, Event, Foreign, Lab, Reach, Seen, SeenInterface, SeenNetwork, SeenNode, Watch, drift, unplugged,
+};
 pub use path::{Hop, Path};
 pub use render::{Artifact, Flavor, Step, render};

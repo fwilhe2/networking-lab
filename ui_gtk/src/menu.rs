@@ -14,6 +14,8 @@ pub enum Place {
     Primary,
     /// The menu of a node, by right click and in the inspector.
     Node,
+    /// The menu of a link, and buttons in its inspector.
+    Link,
     /// A button that is always there.
     Button,
     /// Not a menu entry, because the thing itself is there to be touched. Says how.
@@ -25,6 +27,8 @@ pub fn place(command: Command) -> Place {
     match command {
         Command::New | Command::Plan | Command::Render | Command::Check | Command::Build => Primary,
         Command::Exec | Command::Logs | Command::Files | Command::Inspect => Node,
+        Command::Path => Node,
+        Command::Unplug | Command::Plug => Link,
         Command::Rename | Command::Remove => Node,
         Command::Undo | Command::Redo | Command::Up | Command::Down | Command::Log => Button,
         Command::Add => Direct("the Host and Router buttons, or H and R"),
@@ -106,6 +110,7 @@ impl Verb {
             Verb::Lab(Command::New) => "New…",
             Verb::Lab(Command::Rename) => "Rename",
             Verb::Lab(Command::Remove) => "Remove",
+            Verb::Lab(Command::Path) => "Show Path…",
             Verb::Lab(c) => c.label(),
             Verb::Own(Own::Open) => "Open…",
             Verb::Own(Own::Save) => "Save",
@@ -161,9 +166,12 @@ pub const PRIMARY: [&[Verb]; 4] = [
     &[Verb::Own(Own::Shortcuts), Verb::Own(Own::About)],
 ];
 
+pub const LINK: [&[Verb]; 1] = [&[Verb::Lab(Command::Unplug), Verb::Lab(Command::Plug)]];
+
 pub const NODE: [&[Verb]; 2] = [
     &[
         Verb::Lab(Command::Exec),
+        Verb::Lab(Command::Path),
         Verb::Lab(Command::Logs),
         Verb::Lab(Command::Files),
         Verb::Lab(Command::Inspect),
@@ -175,6 +183,8 @@ pub const NODE: [&[Verb]; 2] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CanvasKey {
     Add(Kind),
+    /// To another node.
+    Path,
     /// In steps of the grid.
     Nudge(f64, f64),
     Remove,
@@ -190,6 +200,7 @@ pub fn canvas_key(key: Key, mods: ModifierType) -> Option<CanvasKey> {
     Some(match key {
         Key::h | Key::H => CanvasKey::Add(Kind::Host),
         Key::r | Key::R => CanvasKey::Add(Kind::Router),
+        Key::p | Key::P => CanvasKey::Path,
         Key::Left | Key::KP_Left => CanvasKey::Nudge(-step, 0.0),
         Key::Right | Key::KP_Right => CanvasKey::Nudge(step, 0.0),
         Key::Up | Key::KP_Up => CanvasKey::Nudge(0.0, -step),
@@ -210,11 +221,12 @@ mod tests {
         for c in Command::ALL {
             let count = |menu: &[&[Verb]]| menu.concat().iter().filter(|v| **v == Verb::Lab(*c)).count();
             let want = match place(*c) {
-                Place::Primary => (1, 0),
-                Place::Node => (0, 1),
-                Place::Button | Place::Direct(_) => (0, 0),
+                Place::Primary => (1, 0, 0),
+                Place::Node => (0, 1, 0),
+                Place::Link => (0, 0, 1),
+                Place::Button | Place::Direct(_) => (0, 0, 0),
             };
-            assert_eq!((count(&PRIMARY), count(&NODE)), want, "{}", c.id());
+            assert_eq!((count(&PRIMARY), count(&NODE), count(&LINK)), want, "{}", c.id());
         }
     }
 

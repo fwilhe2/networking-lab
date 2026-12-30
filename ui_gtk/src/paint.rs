@@ -3,12 +3,12 @@
 //! The drawing: Pango on cairo, and nothing that needs a window. The same [`paint`] fills the
 //! widget and `--render-to`'s picture, so what a test compares is what a person sees.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f64::consts::{PI, TAU};
 
 use libadwaita::gtk::{cairo, pango};
 use networking_lab_core::{Family, Kind, Link, LinkKind, Position};
-use networking_lab_engine::Reach;
+use networking_lab_engine::{Path, Reach};
 
 use crate::scene::{Camera, Guides, PORT, SWITCH, Scene, TILE, Target, at, from_line, host_part, is_plain};
 
@@ -38,6 +38,8 @@ pub struct Palette {
     router_line: Rgb,
     good: Rgb,
     bad: Rgb,
+    v4: Rgb,
+    v6: Rgb,
 }
 
 impl Palette {
@@ -58,6 +60,8 @@ impl Palette {
                 router_line: rgb(0x99c1f1),
                 good: rgb(0x78e9ab),
                 bad: rgb(0xff938c),
+                v4: rgb(0x62a0ea),
+                v6: rgb(0xdc8add),
             }
         } else {
             Palette {
@@ -75,6 +79,8 @@ impl Palette {
                 router_line: rgb(0x3584e4),
                 good: rgb(0x007c3d),
                 bad: rgb(0xc30000),
+                v4: rgb(0x1c71d8),
+                v6: rgb(0x9141ac),
             }
         }
     }
@@ -84,6 +90,19 @@ impl Palette {
             Kind::Host => self.host,
             Kind::Router => self.router,
         }
+    }
+
+    pub fn family(&self, family: Family) -> Rgb {
+        match family {
+            Family::V4 => self.v4,
+            Family::V6 => self.v6,
+        }
+    }
+}
+
+impl Rgb {
+    pub fn set(self, cr: &cairo::Context) {
+        cr.set_source_rgb(self.0, self.1, self.2);
     }
 }
 
@@ -113,6 +132,10 @@ pub struct Look<'a> {
     pub guides: Guides,
     pub words: Option<&'a HashMap<String, Word>>,
     pub reach: &'a [Reach],
+    /// The ways to show, in place of the addresses.
+    pub paths: &'a [Path],
+    /// The ends that are pulled out: a link and a node.
+    pub unplugged: Option<&'a BTreeSet<(String, String)>>,
     /// A node that has just landed, and how far it has grown.
     pub landed: Option<(&'a str, f64)>,
     pub focused: bool,
@@ -145,7 +168,13 @@ pub fn paint(
     cr.set_line_join(cairo::LineJoin::Round);
     pen.guides(size, camera, look.guides);
     for (link, hub) in scene.links() {
-        pen.link(scene, link, hub, look);
+        pen.cables(scene, link, hub, look);
+    }
+    for path in look.paths {
+        pen.path(scene, path);
+    }
+    for (link, hub) in scene.links() {
+        pen.middle(scene, link, hub, look);
     }
     if let Some(cable) = look.cable
         && let Some(from) = scene.places.get(&cable.from)
@@ -155,7 +184,10 @@ pub fn paint(
     for (name, place) in &scene.places {
         pen.node(scene, name, *place, look);
     }
-    if camera.zoom >= 0.55 {
+    for path in look.paths {
+        pen.path_marks(scene, path);
+    }
+    if camera.zoom >= 0.55 && look.paths.is_empty() {
         for (link, hub) in scene.links() {
             pen.ends(scene, link, hub);
         }
@@ -169,6 +201,24 @@ fn fade(look: &Look, target: &Target) -> f64 {
         Some(c) if !c.possible.contains(target) && *target != Target::Node(c.from.clone()) => 0.35,
         _ => 1.0,
     }
+}
+
+fn lit(look: &Look, link: &Target) -> bool {
+    look.selected == Some(link) || look.cable.is_some_and(|c| c.landing.as_ref() == Some(link))
+}
+
+fn pulled_out(look: &Look, link: &Link, node: &str) -> bool {
+    look.unplugged.is_some_and(|u| u.iter().any(|(l, n)| *l == link.name && n == node))
+}
+
+/// How far beside a cable the line of an IP version runs. Up for IPv4, or to the left where the
+/// cable goes straight up or down.
+fn beside(a: Position, b: Position, family: Family) -> (f64, f64) {
+    let long = (b.x - a.x).hypot(b.y - a.y).max(1.0);
+    let (dx, dy) = ((b.x - a.x) / long, (b.y - a.y) / long);
+    let (x, y) = if dx.abs() < 1e-6 { (-1.0, 0.0) } else { (dy * dx.signum(), -dx.abs()) };
+    let far = if family == Family::V4 { 3.5 } else { -3.5 };
+    (x * far, y * far)
 }
 
 impl Pen<'_> {
@@ -227,6 +277,8 @@ impl Pen<'_> {
         self.colour(c, alpha);
         self.cr.move_to(p.x - w / 2.0, p.y - h / 2.0);
         pangocairo::functions::show_layout(self.cr, &self.layout);
+        // Or the next shape would be joined to the text by a line.
+        self.cr.new_path();
     }
 
     fn dots(&self, size: (f64, f64), camera: &Camera) {
@@ -258,20 +310,42 @@ impl Pen<'_> {
         self.stroke(self.colours.accent, 0.6, 1.0 / camera.zoom);
     }
 
-    fn link(&self, scene: &Scene, link: &Link, hub: Position, look: &Look) {
+    fn cables(&self, scene: &Scene, link: &Link, hub: Position, look: &Look) {
         let c = self.colours;
         let me = Target::Link(link.name.clone());
-        let alpha = fade(look, &me);
-        let selected = look.selected == Some(&me);
-        let lit = selected || look.cable.is_some_and(|c| c.landing.as_ref() == Some(&me));
+        let lit = lit(look, &me);
         let hover = look.cable.is_none() && look.hover == Some(&me);
-        for end in link.members.iter().filter_map(|m| scene.places.get(&m.node)) {
-            self.line((hub.x, hub.y), (end.x, end.y));
-        }
         let (colour, width) = if lit { (c.accent, 3.5) } else { (c.cable, if hover { 3.5 } else { 2.5 }) };
-        self.stroke(colour, alpha, width);
+        for m in &link.members {
+            let Some(end) = scene.places.get(&m.node) else { continue };
+            self.line((hub.x, hub.y), (end.x, end.y));
+            if pulled_out(look, link, &m.node) {
+                self.cr.set_dash(&[1.0, 8.0], 0.0);
+                self.stroke(c.bad, fade(look, &me), width);
+                self.cr.set_dash(&[], 0.0);
+            } else {
+                self.stroke(colour, fade(look, &me), width);
+            }
+        }
+    }
 
-        let mut lines: Vec<(String, bool)> = link.subnets.iter().map(|s| (s.to_string(), false)).collect();
+    /// What is written on a link, and the box or cloud of one that is more than a cable.
+    fn middle(&self, scene: &Scene, link: &Link, hub: Position, look: &Look) {
+        let c = self.colours;
+        let me = Target::Link(link.name.clone());
+        let (alpha, lit) = (fade(look, &me), lit(look, &me));
+        let mut lines: Vec<(String, bool)> = Vec::new();
+        if look.paths.is_empty() {
+            lines.extend(link.subnets.iter().map(|s| (s.to_string(), false)));
+        }
+        let out: Vec<&str> =
+            link.members.iter().map(|m| m.node.as_str()).filter(|n| pulled_out(look, link, n)).collect();
+        let warning = match out.len() {
+            0 => None,
+            n if n == link.members.len() => Some("unplugged".to_string()),
+            _ => Some(format!("unplugged at {}", out.join(", "))),
+        };
+        lines.extend(warning.iter().map(|w| (w.clone(), true)));
         let mut middle = hub;
         if !is_plain(link) {
             lines.insert(0, (link.name.clone(), true));
@@ -311,7 +385,9 @@ impl Pen<'_> {
             self.tile(p, w / 2.0 + 6.0, h / 2.0 + 1.0, 5.0);
             self.fill(c.background, 0.93);
             self.cr.new_path();
-            let colour = if lit {
+            let colour = if warning.as_ref() == Some(text) {
+                c.bad
+            } else if lit {
                 c.accent
             } else if *bold {
                 c.text
@@ -320,6 +396,61 @@ impl Pen<'_> {
             };
             self.text(p, text, 11.5, *bold, colour, alpha);
             y += h;
+        }
+    }
+
+    /// One line for each IP version, IPv4 above and IPv6 below as with the addresses.
+    fn path(&self, scene: &Scene, path: &Path) {
+        for leg in scene.legs(path).0 {
+            let (dx, dy) = beside(leg.from, leg.to, path.family);
+            self.line((leg.from.x + dx, leg.from.y + dy), (leg.to.x + dx, leg.to.y + dy));
+            if !leg.known {
+                self.cr.set_dash(&[6.0, 9.0], 0.0);
+            }
+            self.stroke(self.colours.family(path.family), 1.0, 4.0);
+            self.cr.set_dash(&[], 0.0);
+        }
+    }
+
+    /// Which line is which, where it arrives, and where it ends without arriving.
+    fn path_marks(&self, scene: &Scene, path: &Path) {
+        let c = self.colours;
+        let colour = c.family(path.family);
+        let (legs, last) = scene.legs(path);
+        let along = |a: Position, b: Position, far: f64| {
+            let long = (b.x - a.x).hypot(b.y - a.y).max(1.0);
+            let (dx, dy) = beside(a, b, path.family);
+            at(a.x + (b.x - a.x) / long * far + dx, a.y + (b.y - a.y) / long * far + dy)
+        };
+        if let Some(first) = legs.first() {
+            // The versions beside each other, so that neither covers the other.
+            let far = TILE * 1.35 + if path.family == Family::V4 { 13.0 } else { 31.0 };
+            let p = along(first.from, first.to, far);
+            self.cr.arc(p.x, p.y, 8.5, 0.0, TAU);
+            self.fill(colour, 1.0);
+            self.stroke(c.background, 1.0, 1.5);
+            let digit = if path.family == Family::V4 { "4" } else { "6" };
+            self.text(p, digit, 11.5, true, c.background, 1.0);
+        }
+        if path.reached {
+            let Some(leg) = legs.last() else { return };
+            let tip = along(leg.to, leg.from, TILE * 1.15 + 4.0);
+            let back = along(leg.to, leg.from, TILE * 1.15 + 14.0);
+            let (dx, dy) = ((tip.y - back.y) * 0.7, (back.x - tip.x) * 0.7);
+            self.cr.move_to(tip.x, tip.y);
+            self.cr.line_to(back.x + dx, back.y + dy);
+            self.cr.line_to(back.x - dx, back.y - dy);
+            self.cr.close_path();
+            self.fill(colour, 1.0);
+            self.stroke(colour, 1.0, 1.5);
+        } else if let Some(p) = scene.places.get(&last) {
+            let p = at(p.x - TILE, p.y + if path.family == Family::V4 { -TILE } else { TILE - 6.0 });
+            self.cr.arc(p.x, p.y, 9.5, 0.0, TAU);
+            self.fill(c.bad, 1.0);
+            self.stroke(c.background, 1.0, 2.0);
+            self.line((p.x - 3.5, p.y - 3.5), (p.x + 3.5, p.y + 3.5));
+            self.line((p.x - 3.5, p.y + 3.5), (p.x + 3.5, p.y - 3.5));
+            self.stroke(c.background, 1.0, 2.2);
         }
     }
 
@@ -379,9 +510,10 @@ impl Pen<'_> {
         self.fill(c.background, 1.0);
         self.fill(if running { c.kind(kind) } else { c.tile }, alpha);
         self.stroke(if running { c.kind(kind) } else { c.edge }, alpha, 1.5);
-        if selected || landing {
+        let end_of_path = look.paths.first().is_some_and(|p| p.from == name || p.to == name);
+        if selected || landing || end_of_path {
             self.tile(p, TILE + 4.0, TILE + 4.0, 19.0);
-            self.stroke(c.accent, if look.focused || landing { 1.0 } else { 0.55 }, 2.5);
+            self.stroke(c.accent, if look.focused || landing || end_of_path { 1.0 } else { 0.55 }, 2.5);
         } else if hover && look.cable.is_none() {
             self.tile(p, TILE + 3.0, TILE + 3.0, 18.0);
             self.stroke(c.accent, 0.45, 2.0);
@@ -413,7 +545,17 @@ impl Pen<'_> {
         };
         let answers: Vec<&Reach> =
             look.reach.iter().filter(|r| r.to == name && Some(&r.from) == from).collect();
-        if !answers.is_empty() {
+        let ends: Vec<String> = look
+            .paths
+            .iter()
+            .filter(|p| !p.reached && scene.legs(p).1 == name)
+            .map(|p| p.family.to_string())
+            .collect();
+        if !ends.is_empty() {
+            let verb = if ends.len() == 1 { "ends" } else { "end" };
+            let text = format!("{} {verb} here", ends.join(" and "));
+            self.halo(at(p.x, y), &text, 11.5, true, c.bad, alpha);
+        } else if !answers.is_empty() {
             let say = |r: &&Reach| format!("{} {}", r.family, if r.ok { "✓" } else { "✗" });
             let text = answers.iter().map(say).collect::<Vec<_>>().join("  ");
             let good = answers.iter().all(|r| r.ok);
@@ -523,6 +665,20 @@ mod tests {
         assert_ne!(plain, png(&Look { selected: Some(&edge), ..Look::default() }, false));
         let words = HashMap::from([("edge".to_string(), Word { text: "running".into(), running: true })]);
         assert_ne!(plain, png(&Look { words: Some(&words), ..Look::default() }, false));
+        let out = BTreeSet::from([("home".to_string(), "edge".to_string())]);
+        assert_ne!(plain, png(&Look { unplugged: Some(&out), ..Look::default() }, false));
+        let path = |family, reached| Path {
+            from: "pc1".into(),
+            to: "edge".into(),
+            family,
+            address: "2001:db8::1".parse().unwrap(),
+            hops: Vec::new(),
+            reached,
+            reason: None,
+        };
+        let ends = png(&Look { paths: &[path(Family::V4, false)], ..Look::default() }, false);
+        assert_ne!(plain, ends);
+        assert_ne!(ends, png(&Look { paths: &[path(Family::V6, false)], ..Look::default() }, false));
         let cable = Cable { from: "edge".into(), to: at(0.0, 90.0), landing: None, possible: vec![] };
         assert_ne!(plain, png(&Look { cable: Some(&cable), ..Look::default() }, false));
     }

@@ -9,6 +9,7 @@ mod inspector;
 mod lab;
 mod menu;
 mod paint;
+mod path_bar;
 mod scene;
 mod window;
 

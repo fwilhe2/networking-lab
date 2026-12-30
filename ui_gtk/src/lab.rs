@@ -74,6 +74,17 @@ impl Runner {
         away(move || f(&lab)).await?.map_err(|e| e.to_string())
     }
 
+    /// The same, for what is asked over and over: nothing of it goes to the command log.
+    pub async fn ask_quietly<T: Send + 'static>(
+        &self,
+        lab: &str,
+        f: impl FnOnce(&Lab) -> Result<T, EngineError> + Send + 'static,
+    ) -> Result<T, String> {
+        let engine = Engine::at(self.engine()?.program(), None).map_err(|e| e.to_string())?;
+        let lab = Lab::new(Arc::new(engine), lab);
+        away(move || f(&lab)).await?.map_err(|e| e.to_string())
+    }
+
     /// Hears about one lab at a time.
     pub async fn follow(&self, lab: &str) {
         if self.following.borrow().as_ref().is_some_and(|(l, _)| l == lab) {
