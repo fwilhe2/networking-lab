@@ -57,9 +57,11 @@ impl Drop for Capture {
     }
 }
 
-/// What runs in a node. In the end all of it is killed: tcpdump may miss a gentler signal until the
-/// next packet, and on a quiet cable there is none. Every line it prints starts with the interface it is about. tcpdump ends
+/// What runs in a node. Every line it prints starts with the interface it is about. tcpdump ends
 /// where a cable is pulled, so it is started again until the cable is back.
+///
+/// In the end all of it is told to stop. Ubuntu's AppArmor profile for tcpdump refuses that in a
+/// container of podman. There it waits for one more packet, finds that nobody reads, and ends.
 pub fn script(node: &PlanNode) -> String {
     // What a leg in a VLAN sees is on its cable too, with the tag.
     let names = cables(node).map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ");
@@ -74,7 +76,7 @@ for i in {names}; do for way in {ways}; do
   while :; do tcpdump -p -l -nn -tt -e -xx -s {KEPT} -Q $way -i $i 2>&1; sleep 0.5; done | sed -u \"s/^/$i:$way /\" &
 done; done
 cat > /dev/null
-kill -9 0"
+kill 0"
     )
 }
 

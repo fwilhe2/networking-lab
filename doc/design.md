@@ -427,6 +427,9 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - A switch speaks the older spanning tree protocol, one for all VLANs. It has a bridge of the engine in every
   cable, which keeps LACP and the usual LLDP frames to itself.
 - A router hands out addresses only on its own links. There is no relay.
+- On Ubuntu with podman, a tcpdump on a quiet cable outlives the look at the packets until the next one comes
+  by, because the host's AppArmor profile for tcpdump refuses signals from the container. It does nothing
+  meanwhile.
 - Images from before DHCP lack dnsmasq and dhcpcd. The command that needs them says so, and
   `networking-lab build` or `podman pull` helps.
 - There is no NAT64, so IPv6-only nodes cannot reach IPv4-only ones.
