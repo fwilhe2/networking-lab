@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Whatever a window can do, the command line can do. Every `pub fn` on `App` and `Lab` needs a

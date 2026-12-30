@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Things to send that are worth watching, and the commands that send them.

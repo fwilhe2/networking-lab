@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! How everything a person can ask for is reached in this window, as data.

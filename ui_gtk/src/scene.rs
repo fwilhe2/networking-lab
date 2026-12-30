@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What is where: the camera, what is under the pointer, and snapping. No widget, no colour.

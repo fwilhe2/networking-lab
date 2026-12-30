@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Florian Wilhelm
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # How networks mix IPv4 and IPv6
 
 A guide with labs. Every output below was copied from a real run. It assumes you know what a

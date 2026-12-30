@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The bar below the drawing while packets are watched: something to send, and the controls of

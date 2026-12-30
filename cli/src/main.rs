@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The command line shell. It turns words into calls on `App` and `Lab`, and holds no rule of
@@ -17,7 +18,7 @@ use ipnet::IpNet;
 use networking_lab_core::journey::MAX_FRAMES;
 use networking_lab_core::{
     App, Command as Verb, Edit, Family, Journey, Kind, LinkChange, NodeChange, Plan, Position, Route,
-    Routing, Traffic,
+    Routing, Traffic, third_party,
 };
 use networking_lab_engine::{CommandObserver, Engine, Flavor, Lab, Record, drift, engine, render};
 use serde_json::json;
@@ -246,6 +247,12 @@ enum Command {
     Build { image: Option<String> },
     /// List every verb a shell offers
     Commands,
+    /// Show what this program is built from, and the licences of that
+    Licences {
+        /// One line each, without the texts
+        #[arg(long)]
+        list: bool,
+    },
 }
 
 #[derive(Args)]
@@ -762,6 +769,12 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     Kind::ALL.iter().try_for_each(|k| lab.build(networking_lab_core::default_image(*k)))?
                 }
             }
+        }
+        Command::Licences { .. } if json => print_json(&third_party::components()),
+        Command::Licences { list: false } => print(&third_party::notices()),
+        Command::Licences { list: true } => {
+            let all = third_party::components().iter();
+            print(&report::table(&all.map(|c| vec![c.title(), c.licence.into()]).collect::<Vec<_>>()));
         }
         Command::Commands => {
             if json {

@@ -13,6 +13,7 @@ shared core with native shells after the `fwilhe2/editor` template: the command 
 scripts/install-deps.sh                               # everything needed, on Debian and Fedora
 scripts/check.sh                                      # what CI runs without an engine
 cargo test -p networking-lab-core edit                # one crate, one module
+cargo deny --locked check advisories bans sources     # and `reuse lint`: CI runs both
 cargo run -- plan examples/demo.toml
 scripts/run.sh                                        # the window, on a sample that uses everything
 scripts/try-packages.sh DIR                           # packages from scripts/package.sh, on clean systems
@@ -48,6 +49,10 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - **`ui_gtk` is not a default member**, because it needs GTK and VTE to build. Name it: `-p networking-lab-gtk`.
   Only `window.rs`, `inspector.rs`, `drawer.rs`, `layers.rs` and the bars need a display; keep it so.
 
+- **No new terms without asking.** Before adding a crate, a tool, an action or an image, read its licence.
+  Anything beyond an ordinary open-source licence is the user's decision. Actions are named by commit, and
+  every file carries SPDX lines (`doc/third-party.md`).
+
 ## Things that cost time
 
 - The top of `engine/src/render.rs` lists how the engines differ. All of it was checked on real ones; add
@@ -57,6 +62,8 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - Podman refuses a subnet that docker has in use, so tests move the subnets for docker, and each lab in
   `cli/tests/engine.rs` has its own.
 - Podman adds IPv4 to a network created with only IPv6. Docker disables IPv6 on one with only IPv4.
+- `core/tests/third_party.rs` rewrites `core/src/third_party/data.rs` and fails when a dependency changed.
+  Read the diff and commit it.
 - An engine call can hang, and a child it leaves behind can hold the pipes open. `Engine::call` copes with
   both; go through it.
 - Podman needs the real session bus. A window tested under `dbus-run-session` cannot start a lab.

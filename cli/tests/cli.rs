@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The command line, end to end, without an engine.
@@ -120,6 +121,18 @@ fn every_example_plans_and_renders() {
             }
         }
     }
+}
+
+#[test]
+fn it_says_what_it_is_built_from() {
+    let d = Dir::new();
+    let text = d.ok(&["licences"]);
+    assert!(text.contains("clap ") && text.contains("Permission is hereby granted"), "{text}");
+    let list = d.ok(&["licences", "--list"]);
+    assert!(list.contains("clap") && !list.contains("Permission is hereby granted"), "{list}");
+    let json: serde_json::Value = serde_json::from_str(&d.ok(&["--format", "json", "licences"])).unwrap();
+    let clap = json.as_array().unwrap().iter().find(|c| c["name"] == "clap").unwrap();
+    assert_eq!((&clap["licence"], &clap["kind"]), (&"MIT OR Apache-2.0".into(), &"crate".into()));
 }
 
 #[test]

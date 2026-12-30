@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later
+<!-- SPDX-FileCopyrightText: 2026 Florian Wilhelm
+     SPDX-License-Identifier: GPL-3.0-or-later
      Original work for Networking Lab. A flask, for the laboratory. Its stopper is a network plug,
      and in it is a network with a packet on its way. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Florian Wilhelm
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Design
 
 Why Networking Lab is shaped the way it is, and what may come next. Sections 1 to 8 are the proposal it

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The window. What is in the document is asked of [`App`], what runs is asked of the engine,
@@ -1382,7 +1383,7 @@ impl Ui {
     }
 
     fn about(&self) {
-        adw::AboutDialog::builder()
+        let about = adw::AboutDialog::builder()
             .application_name("Networking Lab")
             .application_icon(APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
@@ -1391,8 +1392,9 @@ impl Ui {
             .comments("Draw a network and run it in containers")
             .website("https://github.com/fwilhe2/networking-lab")
             .issue_url("https://github.com/fwilhe2/networking-lab/issues")
-            .build()
-            .present(Some(&self.window));
+            .build();
+        crate::licences::add_to(&about);
+        about.present(Some(&self.window));
     }
 }
 

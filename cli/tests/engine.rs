@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Real labs on a real engine. Without `NETWORKING_LAB_TEST_ENGINE` these pass without doing

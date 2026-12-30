@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Florian Wilhelm
 # SPDX-License-Identifier: GPL-3.0-or-later
 # networking-lab-base: the starting point of every node. Debian stable.
 # The full tools, not BusyBox builds: what you learn here works on a real Debian or Ubuntu host.

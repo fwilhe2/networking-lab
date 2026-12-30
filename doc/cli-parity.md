@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Florian Wilhelm
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # CLI parity
 
 Whatever a window can do, the command line can do. Every public method of `App` (the document)
@@ -49,5 +55,6 @@ and `Lab` (what runs) has a row here that names its command, or says why it has 
 ## Beyond these
 
 * `Command::ALL`: `networking-lab commands`
+* `third_party::components` and `notices`: `networking-lab licences [--list]`
 * `render` and `Artifact::script`: `networking-lab render FILE` and `networking-lab up FILE --dry-run`
 * `engine::read_log`: `networking-lab log`

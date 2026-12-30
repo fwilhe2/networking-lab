@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Florian Wilhelm
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # scripts/try-packages.sh DIR: install the packages in DIR on clean systems, and run both programs.

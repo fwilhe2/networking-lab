@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Florian Wilhelm
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Install the packages CI last built from main, over whatever is installed now.

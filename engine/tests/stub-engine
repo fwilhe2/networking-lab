@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Florian Wilhelm
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Stands in for a container engine in unit tests, which link to it as `podman` or `docker` and

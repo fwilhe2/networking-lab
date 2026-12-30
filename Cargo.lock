@@ -760,6 +760,7 @@ dependencies = [
  "indexmap",
  "ipnet",
  "serde",
+ "serde_json",
  "thiserror",
  "toml_edit",
 ]

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Florian Wilhelm
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # The GNOME shell
 
 `ui_gtk/`, binary `networking-lab-gtk`. GTK 4 and libadwaita, after the GNOME Human Interface

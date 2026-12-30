@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Topology, addressing and planning. Pure: nothing here does I/O or knows an engine.
@@ -12,6 +13,7 @@ pub mod layout;
 pub mod packet;
 pub mod plan;
 pub mod probe;
+pub mod third_party;
 pub mod topology;
 
 pub use app::{App, Observer, Session};

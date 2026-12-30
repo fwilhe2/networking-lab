@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Networking Lab as a GNOME application. `doc/shells/gtk.md` says how it should feel.
@@ -8,6 +9,7 @@ mod file_editor;
 mod inspector;
 mod lab;
 mod layers;
+mod licences;
 mod menu;
 mod packet_bar;
 mod paint;

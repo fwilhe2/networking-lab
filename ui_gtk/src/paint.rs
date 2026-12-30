@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Florian Wilhelm
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The drawing: Pango on cairo, and nothing that needs a window. The same [`paint`] fills the
