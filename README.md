@@ -35,7 +35,11 @@ There is a command line program and a window for GNOME. The rules live in a libr
 
 ## Build and install
 
-You need
+On Debian 13, Ubuntu 24.04 and Fedora 45, or newer, `scripts/install.sh` installs the packages built from
+the latest `main`: the command line, and the GNOME application among your other applications. It needs
+the [GitHub CLI](https://cli.github.com), logged in. There are no releases yet.
+
+To build it yourself, you need
 
 - Linux. macOS is meant to work, but no lab has been run there yet.
 - current stable [Rust](https://rustup.rs)

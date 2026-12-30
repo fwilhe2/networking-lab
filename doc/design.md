@@ -417,4 +417,4 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - Drift covers what the engine and `ip addr` report. A change made inside a node, in `vtysh` say, is not
   noticed.
 - A stopped node loses its addresses and routes set from inside; `up` restores them.
-- There are no packages; it is built from source.
+- There are no releases. `scripts/install.sh` installs the packages CI built last, or build from source.

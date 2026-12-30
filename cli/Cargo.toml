@@ -22,3 +22,31 @@ serde_json.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
+
+# Read by scripts/package.sh. Whoever adds a file adds it to both lists.
+[package.metadata.deb]
+name = "networking-lab"
+maintainer = "Florian Wilhelm <fwilhe2@users.noreply.github.com>"
+copyright = "2026, Florian Wilhelm"
+license-file = ["../LICENSE", "0"]
+section = "net"
+extended-description = """\
+Draws networks of hosts and routers in a plain text file and runs them as containers on podman or \
+docker, over IPv4 and IPv6 alike. It shows every command it gives the container engine."""
+depends = "$auto"
+recommends = "podman | docker.io"
+assets = [["target/release/networking-lab", "usr/bin/", "755"]]
+
+[package.metadata.generate-rpm]
+name = "networking-lab"
+# Its own search lists every library Ubuntu's GTK happens to load, by names Fedora does not have.
+auto-req = "no"
+assets = [
+    { source = "target/release/networking-lab", dest = "/usr/bin/networking-lab", mode = "755" },
+    { source = "../LICENSE", dest = "/usr/share/licenses/networking-lab/LICENSE", mode = "644" },
+]
+[package.metadata.generate-rpm.requires]
+glibc = ">= 2.39"
+libgcc = "*"
+[package.metadata.generate-rpm.recommends]
+podman = "*"

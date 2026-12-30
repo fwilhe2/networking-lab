@@ -117,7 +117,7 @@ The shell adds no rule. What building it showed to be missing went below it:
    them, terminal, logs, files, inspect.
 3. **See.** After Check, select a node and every other says whether it answers, over IPv4 and IPv6.
 4. **Look inside.** Terminals in the window (VTE), and logs that follow.
-5. **Settle in.** Packages and a Flatpak. The desktop file, the metainfo and the icon are in `ui_gtk/data`.
+5. **Settle in.** A Flatpak, and releases. CI builds packages for Debian, Ubuntu and Fedora from every push.
 
 ## Gaps
 

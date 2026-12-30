@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the .deb and .rpm packages that scripts/install.sh installs, and tries them on clean systems.
+name: Packages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - scripts/*package*.sh
+      - ui_gtk/data/**
+      - .github/workflows/packages.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only the newest packages are ever installed.
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build and try (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Not ubuntu-latest: programs need the glibc they were built with or a newer one, so this is
+        # the oldest system the packages install on.
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/install-deps.sh -y
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      # It keeps ~/.cargo/bin too, so the two tools are only built once.
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked cargo-deb cargo-generate-rpm
+      - run: scripts/package.sh
+      - run: scripts/try-packages.sh target/packages
+        env:
+          ENGINE: docker
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.arch }}
+          path: target/packages/
+          if-no-files-found: error

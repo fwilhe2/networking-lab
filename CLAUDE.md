@@ -15,6 +15,7 @@ scripts/check.sh                                      # what CI runs without an 
 cargo test -p networking-lab-core edit                # one crate, one module
 cargo run -- plan examples/demo.toml
 scripts/run.sh                                        # the window, on a sample that uses everything
+scripts/try-packages.sh DIR                           # packages from scripts/package.sh, on clean systems
 NETWORKING_LAB_TEST_ENGINE=podman cargo test --test engine
 ```
 

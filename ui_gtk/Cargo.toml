@@ -28,3 +28,43 @@ cairo-rs.workspace = true
 async-channel.workspace = true
 glib-unix.workspace = true
 vte4.workspace = true
+
+# Read by scripts/package.sh. Whoever adds a file adds it to both lists.
+[package.metadata.deb]
+name = "networking-lab-gtk"
+maintainer = "Florian Wilhelm <fwilhe2@users.noreply.github.com>"
+copyright = "2026, Florian Wilhelm"
+license-file = ["../LICENSE", "0"]
+section = "gnome"
+extended-description = """\
+Pull cables between hosts and routers, press Start, and look inside. Each node is a container on \
+podman or docker with the usual networking tools, and IPv4 and IPv6 are equal citizens. Terminals \
+and logs open below the drawing."""
+depends = "$auto"
+recommends = "podman | docker.io"
+assets = [
+    ["target/release/networking-lab-gtk", "usr/bin/", "755"],
+    ["data/io.github.fwilhe2.NetworkingLab.desktop", "usr/share/applications/", "644"],
+    ["data/io.github.fwilhe2.NetworkingLab.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["data/io.github.fwilhe2.NetworkingLab.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "networking-lab-gtk"
+# Its own search lists every library Ubuntu's GTK happens to load, by names Fedora does not have.
+auto-req = "no"
+assets = [
+    { source = "target/release/networking-lab-gtk", dest = "/usr/bin/networking-lab-gtk", mode = "755" },
+    { source = "data/io.github.fwilhe2.NetworkingLab.desktop", dest = "/usr/share/applications/", mode = "644" },
+    { source = "data/io.github.fwilhe2.NetworkingLab.metainfo.xml", dest = "/usr/share/metainfo/", mode = "644" },
+    { source = "data/io.github.fwilhe2.NetworkingLab.svg", dest = "/usr/share/icons/hicolor/scalable/apps/", mode = "644" },
+    { source = "../LICENSE", dest = "/usr/share/licenses/networking-lab-gtk/LICENSE", mode = "644" },
+]
+[package.metadata.generate-rpm.requires]
+glibc = ">= 2.39"
+libgcc = "*"
+gtk4 = ">= 4.12"
+libadwaita = ">= 1.5"
+vte291-gtk4 = ">= 0.76"
+[package.metadata.generate-rpm.recommends]
+podman = "*"
