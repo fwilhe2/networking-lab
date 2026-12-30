@@ -216,19 +216,11 @@ fn travels(lab: &Lab, command: &[&str]) -> Vec<String> {
 fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     let Some(engine) = engine() else { return };
     let lab = Lab::new(&engine, "ring");
-    // Routes keep changing for a moment after everyone is reached.
-    let settles = |from, to, wanted: &str| {
-        for _ in 0..30 {
-            if ways(&lab, from, to) == [wanted, wanted] {
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        assert_eq!(ways(&lab, from, to), [wanted, wanted]);
-    };
     lab.ok(&["up", lab.path()]);
     lab.ok(&["check", lab.path(), "--wait", "40"]);
-    settles("pc1", "srv", "r1 r3 srv");
+    // Routes keep changing for a moment after everyone is reached, and each way for itself.
+    until(&lab, "pc1", "srv", "r1 r3 srv");
+    until(&lab, "srv", "pc1", "r3 r1 pc1");
     for family in ["-4", "-6"] {
         let seen = travels(&lab, &["pc1", "curl", family, "-sSm5", "http://srv/"]);
         for want in [
@@ -264,17 +256,18 @@ fn a_ring_survives_a_pulled_cable_and_uses_it_again() {
     }
 
     lab.ok(&["unplug", lab.path(), "r1-r3"]);
-    settles("pc1", "srv", "r1 r2 r3 srv");
+    until(&lab, "pc1", "srv", "r1 r2 r3 srv");
+    until(&lab, "srv", "pc1", "r3 r2 r1 pc1");
     let seen = travels(&lab, &["pc1", "ping", "-4", "-c1", "-W2", "srv"]);
     assert!(seen.contains(&"pc1 r1 r2 r3: ICMP echo request".to_string()), "{seen:#?}");
     let status = lab.ok(&["status", lab.path()]);
     assert!(status.contains("r3: eth1 is unplugged from r1-r3"), "{status}");
     lab.ok(&["unplug", lab.path(), "pc1-r1", "pc1"]);
-    settles("pc1", "srv", "pc1 has no route");
+    until(&lab, "pc1", "srv", "pc1 has no route");
 
     lab.ok(&["plug", lab.path(), "pc1-r1"]);
     lab.ok(&["plug", lab.path(), "r1-r3"]);
-    settles("pc1", "srv", "r1 r3 srv");
+    until(&lab, "pc1", "srv", "r1 r3 srv");
     let status = lab.ok(&["status", lab.path()]);
     assert!(status.contains("Matches the topology"), "{status}");
 }
