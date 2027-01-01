@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Exercises
 
-Things to break and mend, from easy to hard. They need no network but this one, `examples/ring.toml`:
+Things to break and mend, from easy to hard. All but the last use this network, `examples/ring.toml`:
 
 ```
               r2
@@ -380,6 +380,45 @@ each. HTTP/2 looks like HTTP/1.1 from outside, because the difference is within:
 requests at once, in numbered streams. The last command leaves the encryption out, so that you see the frames.
 The very first encrypted page takes longer, as srv makes its certificate then. `-k` accepts it, though nobody vouches
 for it. In the window, press W and choose "Compare HTTP/1.1, 2, 3".
+
+## A whole company
+
+### 17. The cable that goes round the firewall
+
+`examples/company.toml` has an office, a room with servers, and a web server for the whole world, which is in a
+network of its own. All of them meet at edge, which decides who may talk to whom. Suppose somebody has broken
+into web, and tries the company's wiki from there:
+
+```sh
+cp examples/company.toml company.toml
+networking-lab up company.toml
+networking-lab exec company.toml web curl -4 -sS -m2 http://wiki/
+networking-lab exec company.toml web curl -6 -sS -m2 http://wiki/
+networking-lab path company.toml web wiki
+```
+
+Nothing comes back. Now web needs something from the wiki, and somebody in a hurry plugs in a second cable, into
+the servers' VLAN. Two nodes get a new interface, so both are made again. The switch then takes up to half a
+minute before it forwards:
+
+```sh
+networking-lab connect company.toml web sw1 --vlan 20
+networking-lab up company.toml --recreate sw1 web --yes
+sleep 30
+networking-lab exec company.toml web curl -4 -sS -m2 http://wiki/
+networking-lab exec company.toml web curl -6 -sS -m2 http://wiki/
+networking-lab path company.toml web wiki
+networking-lab exec company.toml web curl -4 -sS -m2 http://pc1/
+networking-lab exec company.toml site curl -6 -sS http://web/
+networking-lab down company.toml --yes
+```
+
+**Check:** web gets the page, over IPv4 and IPv6. `path` went by way of edge and ended there. Now it goes by way
+of sw1, and edge is not in it. The office is still out of reach, and the world still sees web's page.
+
+**Why:** nobody touched a rule, and every rule still holds. But **a firewall only judges what passes through it**,
+and two nodes in one VLAN talk to each other directly. Nothing looks broken either, so nobody will come looking.
+That is why a server the world can reach has one cable, and why a drawing of the network is worth keeping true.
 
 ## Build your own
 

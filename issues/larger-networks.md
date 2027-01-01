@@ -23,7 +23,7 @@ Four networks in `examples/`. Each says in its first lines what it shows and wha
 
 ## To do
 
-- [ ] The small company, from what `vlans.toml`, `dhcp.toml` and `firewall.toml` already do.
+- [x] The small company: `company.toml`, with its test, its drawing, exercise 17 and a line in the README.
 - [ ] Two sites over a provider.
 - [ ] The data centre. Decide the routing first: OSPF is there, BGP is not.
 - [ ] The home. `internet.toml` is close already: decide whether to extend it or to add a file.
