@@ -40,6 +40,7 @@ So learn here *why*, and practise the exam's own spelling on the devices or the 
 | A gateway that may fail (VRRP) | `two-gateways.toml` | [G](#g-two-gateways) |
 | DHCP and DNS | `dhcp.toml` | [H](#h-nobody-hands-out-addresses) |
 | IPv6 addresses that hosts make themselves | `dhcp.toml` | [I](#i-an-address-from-a-mac-address) |
+| A tunnel between two sites (GRE) | `two-sites.toml` | exercise 18 |
 | Access lists, NAT | `firewall.toml`, `internet.toml` | [J](#j-the-order-of-rules), exercise 13 |
 
 ## What there is not

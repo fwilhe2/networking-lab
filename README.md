@@ -63,7 +63,7 @@ $ networking-lab packets examples/demo.toml pc1 ping -c1 pc2
 ```
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
-**Want to practise?** [The exercises](doc/exercises.md) are seventeen things to break and mend.
+**Want to practise?** [The exercises](doc/exercises.md) are eighteen things to break and mend.
 **Learning for an exam?** [What you can practise here](doc/exam-practice.md), and what you cannot.
 
 ## Build and install
@@ -154,6 +154,7 @@ More to start from in [`examples/`](examples): `demo`, `ospf` (routers that find
 `two-gateways` (a second router takes over), `firewall` (an access list and NAT), `old-and-new` (IPv4-only
 and IPv6-only hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet` (a way out).
 `company` puts much of this together: an office, a server room, a DMZ, and a firewall between them.
+`two-sites` joins two networks by a tunnel, over a provider who knows neither.
 
 ## Commands
 

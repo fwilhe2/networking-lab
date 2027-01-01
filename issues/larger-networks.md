@@ -24,7 +24,7 @@ Four networks in `examples/`. Each says in its first lines what it shows and wha
 ## To do
 
 - [x] The small company: `company.toml`, with its test, its drawing, exercise 17 and a line in the README.
-- [ ] Two sites over a provider.
+- [x] Two sites over a provider: `two-sites.toml`, with its test, its drawing, exercise 18 and a line in the README.
 - [ ] The data centre. Decide the routing first: OSPF is there, BGP is not.
 - [ ] The home. `internet.toml` is close already: decide whether to extend it or to add a file.
 - [ ] Each one comes up and checks out on podman and docker, with a test in `cli/tests/engine.rs` and a subnet

@@ -6,7 +6,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Exercises
 
-Things to break and mend, from easy to hard. All but the last use this network, `examples/ring.toml`:
+Things to break and mend, from easy to hard. All but the last two use this network, `examples/ring.toml`:
 
 ```
               r2
@@ -420,6 +420,56 @@ of sw1, and edge is not in it. The office is still out of reach, and the world s
 and two nodes in one VLAN talk to each other directly. Nothing looks broken either, so nobody will come looking.
 That is why a server the world can reach has one cable, and why a drawing of the network is worth keeping true.
 
+## Two sites and a provider
+
+### 18. What the provider sees
+
+`examples/two-sites.toml` joins two sites of a company. The provider between them, isp, knows nothing of their
+networks, so gw1 and gw2 talk through a tunnel. Ask for a page on the other site, and look at it from three sides:
+
+```sh
+cp examples/two-sites.toml sites.toml
+networking-lab up sites.toml
+sleep 20
+networking-lab path sites.toml pc web
+networking-lab packets sites.toml pc curl -4 -sS http://web/
+networking-lab exec sites.toml isp ip route
+```
+
+**Check:** `path` never mentions isp, while in `packets` every packet passes it, as `GRE`. In isp's routes there
+is no network of either site.
+
+Now be the provider, and listen while pc asks once more:
+
+```sh
+networking-lab exec sites.toml isp tcpdump -c 20 -lnAi eth0 proto gre > heard.txt &
+sleep 2
+networking-lab exec sites.toml pc curl -4 -sS http://web/
+networking-lab exec sites.toml pc curl -6 -sS http://web/
+wait
+grep -a -e 'GET /' -e 'This is web' heard.txt
+```
+
+**Check:** isp has read both questions and both answers.
+
+Last, take away the route that gw1 was given by hand, to the other end of the tunnel:
+
+```sh
+networking-lab exec sites.toml gw1 ip route get 10.93.82.1
+networking-lab exec sites.toml gw1 ip route del 10.93.82.0/24
+sleep 3
+networking-lab exec sites.toml gw1 ip route get 10.93.82.1
+networking-lab exec sites.toml pc curl -4 -sS -m2 http://web/
+networking-lab down sites.toml --yes
+```
+
+**Check:** the way to the tunnel's far end went out to isp. Now it goes into the tunnel, and no page comes.
+
+**Why:** a tunnel puts a whole packet into another one. The nodes inside see one cable, and the provider sees two
+addresses that talk a lot. But **a tunnel is not a secret**: what goes in can be read on the way, unless somebody
+encrypts it. And the outer packet needs a way of its own. OSPF runs inside the tunnel and also offers a route to
+its far end, so without the one written by hand, the tunnel would have to go through itself.
+
 ## Build your own
 
 No commands, only what should be true at the end.
@@ -438,6 +488,9 @@ No commands, only what should be true at the end.
   fetch a page from srv with `curl -4 http://1.1.1.1`. Nobody wrote a default route on r3. Where does it
   have one from? And why does the answer find its way back to an address like `10.80.3.2`? (`nft list
   ruleset` on r1.)
+
+- **A tunnel nobody can read.** In `two-sites.toml`, join gw1 and gw2 by WireGuard instead: `wg` is in every node.
+  The sites reach each other as before, and isp hears only UDP.
 
 When you are done:
 
