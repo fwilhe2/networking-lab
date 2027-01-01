@@ -32,6 +32,10 @@ use crate::render::{
     container_name, host_lines, network_name, node_digest, plug_steps, render, subnets_label,
 };
 
+/// With the first tunnel on a machine, the kernel puts these into every node, switched off.
+const KERNELS_OWN: [&str; 9] =
+    ["erspan0", "gre0", "gretap0", "ip6_vti0", "ip6gre0", "ip6tnl0", "ip_vti0", "sit0", "tunl0"];
+
 /// How many nodes are made at the same time.
 const AT_ONCE: usize = 4;
 
@@ -275,6 +279,7 @@ impl Lab {
         }
         let hosts = out.stdout[end..].lines().filter(|l| !l.is_empty());
         let hosts = hosts.map(str::to_string).collect();
+        let is_ours = |i: &SeenInterface| i.name != "lo" && (i.up || !KERNELS_OWN.contains(&i.name.as_str()));
         let read = |i: &Value| SeenInterface {
             state: i["linkinfo"]["info_slave_data"]["state"].as_str().map(str::to_string),
             port: vlans.as_ref().filter(|_| i["linkinfo"]["info_slave_kind"] == "bridge").map(|all| {
@@ -293,7 +298,7 @@ impl Lab {
                 })
                 .collect(),
         };
-        Some((list.iter().map(read).filter(|i| i.name != "lo").collect(), hosts))
+        Some((list.iter().map(read).filter(is_ours).collect(), hosts))
     }
 
     fn networks(&self, label: &str) -> Result<Vec<SeenNetwork>> {
@@ -1130,6 +1135,22 @@ mod tests {
         assert_eq!(interfaces.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["eth0", "eth1"]);
         assert_eq!(interfaces[0].addresses.len(), 2, "no link-local address");
         assert_eq!(seen.networks.iter().map(|n| n.link.as_str()).collect::<Vec<_>>(), ["pc1-r1", "r1-pc2"]);
+    }
+
+    #[test]
+    fn what_the_kernel_puts_in_every_node_for_a_tunnel_is_not_an_interface() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        let file = dir.path().join("demo-r1.exec");
+        let said = std::fs::read_to_string(&file).unwrap();
+        let more = r#"[{"ifname":"gre0","flags":["NOARP"],"addr_info":[]},
+            {"ifname":"sit0","flags":["NOARP","UP"],"addr_info":[]},
+            {"ifname":"tunnel","flags":["NOARP"],"addr_info":[]},"#;
+        std::fs::write(file, said.replacen('[', more, 1)).unwrap();
+        let seen = lab(dir.path()).observe().unwrap();
+        let all = seen.nodes[0].interfaces.as_ref().unwrap();
+        let names: Vec<_> = all.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["sit0", "tunnel", "eth0", "eth1"], "only what nobody uses is left out");
     }
 
     #[test]

@@ -203,13 +203,17 @@ pub(crate) fn trace(
 }
 
 /// Who has the addresses in a trace that the plan gives to nobody: the one an address moves to, of
-/// several routers that share it.
+/// several routers that share it, or the far end of a tunnel that was made inside a node.
 fn holders(plan: &Plan, text: &str, ask: &Ask) -> Result<HashMap<IpAddr, String>, EngineError> {
     let mut out = HashMap::new();
     let addresses = text.lines().skip(1).filter_map(|l| l.split_whitespace().nth(1)?.parse::<IpAddr>().ok());
     for a in addresses.filter(|a| owner(plan, *a).is_none()) {
         let near = |n: &&PlanNode| n.interfaces.iter().flat_map(|i| &i.addresses).any(|net| net.contains(&a));
-        for node in plan.nodes.iter().filter(near) {
+        let mut ask_whom: Vec<_> = plan.nodes.iter().filter(near).collect();
+        if ask_whom.is_empty() {
+            ask_whom.extend(plan.nodes.iter().filter(|n| n.kind == Kind::Router));
+        }
+        for node in ask_whom {
             let said = ask(&node.name, &["ip", "-j", "address", "show", "to", &a.to_string()])?;
             let said: Value = serde_json::from_str(&said.stdout).unwrap_or_default();
             // Those who stand by have it as well, on an interface that is down.
@@ -468,6 +472,19 @@ mod tests {
             assert_eq!(first("UP"), (Some("r1".into()), Some("left".into())));
             assert_eq!(first("DOWN"), (None, None), "it only stands by");
             assert_eq!(first("LOWERLAYERDOWN"), (None, None), "its cable is out");
+        }
+    }
+
+    #[test]
+    fn the_far_end_of_a_tunnel_is_found_by_asking_the_routers() {
+        for (family, a) in [(Family::V4, "10.77.0.2"), (Family::V6, "2001:db8:77::2")] {
+            let trace = format!("traceroute\n 1  {a}  0.1 ms\n 2  *\n");
+            let has = format!(r#"[{{"operstate":"UNKNOWN","addr_info":[{{"local":"{a}"}}]}}]"#);
+            let question = format!("address show to {a}");
+            let path = look(family, say(0, &trace, ""), &[("r3", question.as_str(), say(0, &has, ""))]);
+            assert_eq!((path.hops[0].node.as_deref(), &path.hops[0].link), (Some("r3"), &None));
+            let path = look(family, say(0, &trace, ""), &[]);
+            assert_eq!(path.hops[0].node, None, "nobody in the lab has it");
         }
     }
 
