@@ -426,6 +426,50 @@ fn a_firewall_lets_through_what_its_rules_say() {
     }
 }
 
+/// Everything at once: two VLANs, addresses handed out, a server room, a DMZ, and one way out.
+#[test]
+fn a_small_company_works_and_keeps_its_secrets() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "company");
+    lab.ok(&["up", lab.path()]);
+    until(&lab, "pc1", "site", "sw2 sw1 edge isp site");
+    until(&lab, "pc2", "wiki", "sw2 sw1 edge sw1 wiki");
+    let status = lab.ok(&["status", lab.path()]);
+    assert!(status.contains("Matches the topology"), "{status}");
+
+    // Every node tries everything at once, and says what worked.
+    let works = |from: &str, tries: &[String]| {
+        let all: String = tries.iter().map(|t| format!("({t} >/dev/null 2>&1 && echo '{t}') & ")).collect();
+        let out = lab.exec(from, &["sh", "-c", &format!("{all} wait")]);
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        tries.iter().map(|t| out.lines().any(|l| l == t)).collect::<Vec<_>>()
+    };
+    let get = |v: &str, to: &str| format!("curl {v} -sS -m3 --retry 3 --retry-connrefused http://{to}/");
+    let both = |to: &str| ["-4", "-6"].map(|v| get(v, to));
+    for (from, to) in [("pc1", "wiki"), ("pc1", "web"), ("pc2", "site"), ("wiki", "site")] {
+        assert_eq!(works(from, &both(to)), [true; 2], "{from} should get the page of {to}");
+    }
+    // The company's IPv4 addresses mean nothing outside. Its router has one that does.
+    let public = if engine == "docker" { "10.194.90.1" } else { "10.94.90.1" };
+    assert_eq!(works("site", &[get("-4", public), get("-6", "web")]), [true; 2]);
+
+    // Whoever breaks into web is not in the company yet.
+    let knock = |to: &str| {
+        ["-4", "-6"]
+            .iter()
+            .flat_map(|v| [format!("curl {v} -sS -m2 http://{to}/"), format!("ping {v} -c1 -W2 {to}")])
+            .collect::<Vec<_>>()
+    };
+    for (from, to) in [("web", ["wiki", "pc1"]), ("site", ["wiki", "pc1"]), ("wiki", ["web", "pc1"])] {
+        let tries = to.map(knock).concat();
+        assert_eq!(works(from, &tries), [false; 8], "{from}: {tries:?}");
+    }
+    // The router answers the office's questions, and nobody else's.
+    for (from, answered) in [("pc1", true), ("web", false), ("isp", false)] {
+        assert_eq!(works(from, &["nc -zw2 edge 53".to_string()]), [answered], "{from}");
+    }
+}
+
 #[test]
 fn rip_is_believed_when_ospf_has_nothing_to_say() {
     let Some(engine) = engine() else { return };

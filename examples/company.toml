@@ -1,0 +1,138 @@
+# A small company: an office, a room with servers, one server for everybody, and one way out.
+#
+#     pc1, pc2 --- sw2 === sw1 === edge --- isp --- site
+#                           |       |
+#                          wiki    web
+#
+# It is put together from what the other examples show one at a time:
+#
+# - Two VLANs share the cables marked === (vlans.toml): the office (10) and the servers (20).
+# - The office is told its addresses by edge, and asks it for names (dhcp.toml).
+# - edge decides who may talk to whom, and hides the company's IPv4 addresses (firewall.toml).
+#
+# web is in a network of its own, the DMZ. The whole world may talk to it, so it is the first to be
+# broken into, and it may not start a conversation with anybody in the company:
+#
+#     networking-lab exec examples/company.toml site curl -sS http://web/
+#     networking-lab exec examples/company.toml web curl -sS -m2 http://wiki/
+#     networking-lab exec examples/company.toml edge nft list chain inet filter forward
+#
+# What to break: give web a second cable, into the servers' VLAN, and see what edge has to say about it.
+# It is exercise 17 in doc/exercises.md.
+name = "company"
+
+[nodes]
+pc1 = { dhcp = "client" }
+pc2 = { dhcp = "client" }
+sw1 = { kind = "switch", priority = 4096 }
+sw2 = { kind = "switch" }
+wiki = { kind = "server" }
+web = { kind = "server" }
+site = { kind = "server" }
+# The provider knows the way to the company's IPv6 networks. The IPv4 ones are private: it has no route.
+isp = { kind = "router", routes = [
+  "2001:db8:b10::/64 via 2001:db8:b90::1",
+  "2001:db8:b20::/64 via 2001:db8:b90::1",
+  "2001:db8:b30::/64 via 2001:db8:b90::1",
+] }
+
+[nodes.edge]
+kind = "router"
+dhcp = "server"
+gateway = ["10.94.90.2", "2001:db8:b90::2"]
+run = "nft -f /etc/nftables.conf"
+files."/etc/nftables.conf" = """
+flush ruleset
+
+define office = "eth0.10"
+define servers = "eth0.20"
+define dmz = "eth1"
+define line = "eth2"
+
+table inet filter {
+  # What goes through edge.
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iifname $office oifname $line accept comment "the office goes anywhere outside"
+    iifname $office oifname { $servers, $dmz } tcp dport { 80, 443 } accept comment "and to our pages"
+    iifname $office meta l4proto { icmp, ipv6-icmp } accept comment "and may ping, to find faults"
+    iifname $office oifname { $servers, $dmz } udp dport 33434-33534 accept comment "and traceroute"
+    iifname { $servers, $dmz } oifname $line tcp dport { 80, 443 } accept comment "servers fetch updates"
+    iifname $line oifname $dmz tcp dport 80 counter accept comment "the world: our public page"
+    # An IPv6 network works badly without its error messages.
+    meta l4proto ipv6-icmp icmpv6 type { packet-too-big, time-exceeded, parameter-problem } accept
+    counter comment "everything else"
+  }
+  # What is meant for edge itself.
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    iifname { "lo", $office } accept comment "DHCP and names are for the office"
+    meta l4proto { icmp, ipv6-icmp } accept
+    counter comment "everything else"
+  }
+}
+
+table ip nat {
+  chain prerouting {
+    type nat hook prerouting priority dstnat;
+    iifname $line tcp dport 80 dnat to 10.94.30.2
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat;
+    oifname $line masquerade
+  }
+}
+"""
+
+[[links]]
+name = "trunk"
+vlans = [10, 20]
+members = ["edge", "sw1"]
+
+[[links]]
+name = "dmz"
+subnet = ["10.94.30.0/24", "2001:db8:b30::/64"]
+members = ["edge", "web"]
+
+[[links]]
+name = "line"
+subnet = ["10.94.90.0/24", "2001:db8:b90::/64"]
+members = ["edge", "isp"]
+
+[[links]]
+name = "outside"
+subnet = ["10.94.99.0/24", "2001:db8:b99::/64"]
+members = ["isp", "site"]
+
+[[links]]
+name = "floor"
+vlans = [10, 20]
+members = ["sw1", "sw2"]
+
+[[links]]
+vlan = 20
+subnet = ["10.94.20.0/24", "2001:db8:b20::/64"]
+members = ["sw1", "wiki"]
+
+[[links]]
+vlan = 10
+subnet = ["10.94.10.0/24", "2001:db8:b10::/64"]
+members = ["sw2", "pc1"]
+
+[[links]]
+vlan = 10
+members = ["sw2", "pc2"]
+
+[layout]
+pc1 = { x = 0, y = -110 }
+pc2 = { x = 0, y = 110 }
+sw2 = { x = 200, y = 0 }
+sw1 = { x = 420, y = 0 }
+wiki = { x = 420, y = 200 }
+edge = { x = 640, y = 0 }
+web = { x = 640, y = 200 }
+isp = { x = 860, y = 0 }
+site = { x = 1080, y = 0 }
