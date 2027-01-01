@@ -404,7 +404,8 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 
 - **OQ-1, drift:** reported, never repaired unasked. `up --recreate` makes nodes again from the
   topology.
-- **OQ-2, macOS:** the unit tests run there in CI. Labs on podman machine are untested.
+- **OQ-2, macOS:** the unit tests run there once a week, and not on every push, because GitHub often has
+  no runner. Labs on podman machine are untested.
 - **OQ-3, OQ-5, OQ-6:** open, and only matter for backends that do not exist.
 - **OQ-4, editing generated files:** they can be viewed, and a file in the topology replaces one.
 - **OQ-7, plan before apply:** `up` does not ask. It prints each command as it runs, and `--dry-run`
@@ -428,7 +429,6 @@ does it removes the line here.
   `examples/` becomes MIT, so that a lab somebody starts from an example owes only a credit.
 - **Attestation:** yes, so that anyone can check where something was built. Images when they are published,
   packages when they are released.
-- **macOS in CI:** weekly and by hand, not on every push, because GitHub often has no runner.
 - **Rust version:** fixed in `rust-toolchain.toml` and moved by Dependabot, so that a new lint cannot fail a
   change that did not cause it.
 - **Exam practice:** what Debian can do, which is port security, DHCP snooping and a DHCP relay. Rapid

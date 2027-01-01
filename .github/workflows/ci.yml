@@ -38,20 +38,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
-  macos:
-    name: Check (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 20
-    # Runners are scarce, so only the newest push waits for one.
-    concurrency:
-      group: macos-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: scripts/check.sh
-
   gtk:
     name: Check (GNOME)
     runs-on: ubuntu-latest
