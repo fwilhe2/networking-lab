@@ -87,3 +87,8 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 ## Working here
 
 Write the failing test first. Keep commits small, push each one, and keep CI green.
+
+**Issues are files in `issues/`**, not on GitHub: one each, with *Problem*, *Proposal*, *To do* and *Caveats*.
+Read them before starting work. The commit that does the work ticks its boxes, and the one that finishes an
+issue deletes the file. Before calling work done, say which boxes are still open. `/new-issue` writes one,
+`/tidy-issues` holds them against the code, and `/suggest-task` picks what to do next.
