@@ -195,9 +195,25 @@ fn until(lab: &Lab, from: &str, to: &str, way: &str) {
         if now == [way; 2] {
             return;
         }
-        assert!(Instant::now() < end, "{way}: {now:?}");
+        if Instant::now() >= end {
+            panic!("{way}: {now:?}\n{}", views(lab, &format!("{from} {way} {}", now.join(" "))));
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// What the nodes named here know. A way that is wrong once in many runs is gone when someone looks.
+fn views(lab: &Lab, names: &str) -> String {
+    // Not every node has vtysh, or runs all that it is asked about.
+    let look = "ip address; ip neigh; ip route; ip -6 route; \
+        vtysh -c 'show vrrp' 2>&1; vtysh -c 'show ip ospf neighbor' 2>&1; cat /tmp/vrrpd.log 2>&1; true";
+    let names: std::collections::BTreeSet<_> = names.split_whitespace().collect();
+    let view = |name: &&str| {
+        let out = lab.exec(name, &["sh", "-c", look]);
+        // `now` may hold a sentence instead of a way, and not every word of it is a node.
+        out.status.success().then(|| format!("== {name}\n{}", String::from_utf8_lossy(&out.stdout)))
+    };
+    names.iter().filter_map(view).collect()
 }
 
 /// The senders on the way of each packet that a command sets off, and what the packet is.
@@ -350,20 +366,37 @@ fn hosts_ask_for_their_addresses_and_keep_them() {
 fn a_second_gateway_takes_over() {
     let Some(engine) = engine() else { return };
     let lab = Lab::new(&engine, "two-gateways");
+    // It says there why it does not take part.
+    let text = std::fs::read_to_string(&lab.file).unwrap();
+    let logged = text.replace("vrrpd -d ", "vrrpd -d --log file:/tmp/vrrpd.log --log-level debugging ");
+    assert_ne!(text, logged);
+    std::fs::write(&lab.file, logged).unwrap();
     lab.ok(&["up", lab.path()]);
     lab.ok(&["check", lab.path(), "--wait", "40"]);
     until(&lab, "pc", "web", "r1 r3 web");
-    // One leads, for both IP versions. Both have the shared address, so none may look for duplicates: the
-    // one that finds the other has no address to send from, cannot say that it leads, and both do.
-    for (router, state) in [("r1", "Master"), ("r2", "Backup")] {
+    // Both have the shared address, so neither may look for duplicates: one that finds the other has no
+    // address to send from, cannot say that it leads, and then both do.
+    for router in ["r1", "r2"] {
         for carrier in ["vrrp4", "vrrp6"] {
             let addresses =
                 lab.ok(&["exec", lab.path(), router, "ip", "-6", "-o", "address", "show", carrier]);
             assert!(addresses.lines().all(|l| l.contains(" nodad")), "{router}: {addresses}");
         }
+    }
+    // One leads, for both IP versions. Packets may go the right way before that is settled.
+    let states = |router| {
         let vrrp = lab.ok(&["exec", lab.path(), router, "vtysh", "-c", "show vrrp"]);
-        let states: Vec<_> = vrrp.lines().filter(|l| l.trim_start().starts_with("Status")).collect();
-        assert!(states.len() == 2 && states.iter().all(|l| l.contains(state)), "{router}: {states:?}");
+        let lines = vrrp.lines().filter(|l| l.trim_start().starts_with("Status"));
+        lines.filter_map(|l| l.split_whitespace().last()).map(String::from).collect::<Vec<_>>()
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = (states("r1"), states("r2"));
+        if now.0 == ["Master"; 2] && now.1 == ["Backup"; 2] {
+            break;
+        }
+        assert!(Instant::now() < end, "{now:?}\n{}", views(&lab, "pc r1 r2"));
+        std::thread::sleep(Duration::from_secs(1));
     }
     // By the shared MAC address, and not by the router's own.
     let known = lab.exec("pc", &["ip", "neigh"]).stdout;

@@ -29,7 +29,7 @@ carrier() { # NAME MAC ADDRESS...
   ip link add "$1" link eth0 type macvlan mode bridge
   ip link set "$1" address "$2" addrgenmode none
   ip link set "$1" up
-  for a in $3 $4; do ip address add "$a" dev "$1" nodad; done
+  for a in $3 $4; do case $a in *:*) nodad=nodad;; *) nodad=;; esac; ip address add "$a" dev "$1" $nodad; done
 }
 carrier vrrp4 00:00:5e:00:01:0a 10.92.1.254/24
 carrier vrrp6 00:00:5e:00:02:0a fe80::fe/64 2001:db8:c01::fe/64
@@ -52,7 +52,7 @@ carrier() { # NAME MAC ADDRESS...
   ip link add "$1" link eth0 type macvlan mode bridge
   ip link set "$1" address "$2" addrgenmode none
   ip link set "$1" up
-  for a in $3 $4; do ip address add "$a" dev "$1" nodad; done
+  for a in $3 $4; do case $a in *:*) nodad=nodad;; *) nodad=;; esac; ip address add "$a" dev "$1" $nodad; done
 }
 carrier vrrp4 00:00:5e:00:01:0a 10.92.1.254/24
 carrier vrrp6 00:00:5e:00:02:0a fe80::fe/64 2001:db8:c01::fe/64
