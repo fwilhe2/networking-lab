@@ -291,6 +291,7 @@ mod tests {
             include_str!("../../examples/ring.toml"),
             // Its own places are left out: it has to be readable without them.
             include_str!("../../examples/company.toml").split("[layout]").next().unwrap(),
+            include_str!("../../examples/two-sites.toml"),
             "name='t'\n[nodes]\na={}\nb={}\nc={}\nd={}\n[[links]]\nsubnet='10.0.0.0/24'\nmembers=['a','c']",
         ] {
             let t = read(text);

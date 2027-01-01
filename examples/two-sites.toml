@@ -1,0 +1,79 @@
+# Two sites of one company, joined over a provider who knows nothing of either.
+#
+#     pc --- r1 --- gw1 --- isp --- gw2 --- r2 --- web
+#                     \_____________/
+#                         tunnel
+#
+# isp knows its own two cables and no more, so a packet for the other site would end there. gw1 and gw2
+# therefore put it into another one, which is addressed to each other: a tunnel, here GRE. To everybody
+# inside it is one more cable. OSPF runs through it, and each site learns the other's networks by itself.
+# The outer packets are IPv4, and carry IPv4 and IPv6 alike.
+#
+#     networking-lab path examples/two-sites.toml pc web
+#     networking-lab exec examples/two-sites.toml gw1 vtysh -c "show ip ospf neighbor"
+#     networking-lab exec examples/two-sites.toml gw1 ip -s -d link show tunnel
+#
+# What to break: listen at isp, and read what the sites say to each other. A tunnel is no secret.
+# It is exercise 18 in doc/exercises.md.
+name = "two-sites"
+
+[nodes]
+pc = {}
+r1 = { kind = "router", routing = "ospf" }
+isp = { kind = "router" }
+r2 = { kind = "router", routing = "ospf" }
+web = { kind = "server" }
+
+# The way to the other end of the tunnel is written by hand. OSPF offers one too, through the tunnel
+# itself, and a tunnel that goes through itself leads nowhere.
+[nodes.gw1]
+kind = "router"
+routing = "ospf"
+routes = ["10.93.82.0/24 via 10.93.81.2", "2001:db8:d82::/64 via 2001:db8:d81::2"]
+run = "sh /etc/tunnel.sh"
+files."/etc/tunnel.sh" = """
+ip link add tunnel type gre local 10.93.81.1 remote 10.93.82.1 ttl 64
+ip address add 10.93.0.1/30 dev tunnel
+ip address add 2001:db8:d00::1/64 dev tunnel
+ip link set tunnel up
+vtysh -c "configure terminal" -c "interface tunnel" -c "ip ospf area 0" -c "ipv6 ospf6 area 0"
+"""
+
+[nodes.gw2]
+kind = "router"
+routing = "ospf"
+routes = ["10.93.81.0/24 via 10.93.82.2", "2001:db8:d81::/64 via 2001:db8:d82::2"]
+run = "sh /etc/tunnel.sh"
+files."/etc/tunnel.sh" = """
+ip link add tunnel type gre local 10.93.82.1 remote 10.93.81.1 ttl 64
+ip address add 10.93.0.2/30 dev tunnel
+ip address add 2001:db8:d00::2/64 dev tunnel
+ip link set tunnel up
+vtysh -c "configure terminal" -c "interface tunnel" -c "ip ospf area 0" -c "ipv6 ospf6 area 0"
+"""
+
+[[links]]
+subnet = ["10.93.1.0/24", "2001:db8:d01::/64"]
+members = ["r1", "pc"]
+
+[[links]]
+subnet = ["10.93.11.0/24", "2001:db8:d11::/64"]
+members = ["r1", "gw1"]
+
+[[links]]
+name = "line1"
+subnet = ["10.93.81.0/24", "2001:db8:d81::/64"]
+members = ["gw1", "isp"]
+
+[[links]]
+name = "line2"
+subnet = ["10.93.82.0/24", "2001:db8:d82::/64"]
+members = ["gw2", "isp"]
+
+[[links]]
+subnet = ["10.93.22.0/24", "2001:db8:d22::/64"]
+members = ["r2", "gw2"]
+
+[[links]]
+subnet = ["10.93.2.0/24", "2001:db8:d02::/64"]
+members = ["r2", "web"]

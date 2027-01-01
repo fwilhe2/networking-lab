@@ -519,6 +519,28 @@ fn a_small_company_works_and_keeps_its_secrets() {
 }
 
 #[test]
+fn two_sites_meet_in_a_tunnel_over_a_provider_who_knows_neither() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "two-sites");
+    lab.ok(&["up", lab.path()]);
+    // The provider carries every packet and is not on the way.
+    until(&lab, "pc", "web", "r1 gw1 gw2 r2 web");
+    let status = lab.ok(&["status", lab.path()]);
+    assert!(status.contains("Matches the topology") && !status.contains("gre0"), "{status}");
+    let page = |ip: &str| lab.exec("pc", &["curl", ip, "-sS", "-m3", "http://web/"]).status.success();
+    assert!(page("-4") && page("-6"));
+    for ip in ["-4", "-6"] {
+        assert!(!lab.exec("isp", &["ping", ip, "-c1", "-W1", "web"]).status.success(), "isp knows the way");
+    }
+
+    // Without the tunnel the gateways still reach each other, and the sites do not.
+    assert!(lab.exec("gw1", &["ip", "link", "set", "tunnel", "down"]).status.success());
+    assert!(!page("-4") && !page("-6"));
+    let far = if engine == "docker" { "10.193.82.1" } else { "10.93.82.1" };
+    assert!(lab.exec("gw1", &["ping", "-c1", "-W2", far]).status.success());
+}
+
+#[test]
 fn rip_is_believed_when_ospf_has_nothing_to_say() {
     let Some(engine) = engine() else { return };
     let lab = Lab::new(&engine, "two-protocols");
