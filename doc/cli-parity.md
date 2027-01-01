@@ -41,6 +41,7 @@ and `Lab` (what runs) has a row here that names its command, or says why it has 
 - `Lab::foreign`: `networking-lab status LAB --foreign`
 - `Lab::up`: `networking-lab up FILE`
 - `Lab::recreate`: `networking-lab up FILE --recreate [NODE...]`
+- `Lab::prune`: `networking-lab up FILE --prune [--recreate NODE...]`
 - `Lab::build`: `networking-lab build [IMAGE]`
 - `Lab::down`: `networking-lab down LAB`
 - `Lab::check`: `networking-lab check FILE [--wait SECONDS]`

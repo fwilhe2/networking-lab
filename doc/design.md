@@ -405,7 +405,8 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 ## 9. Questions, answered
 
 - **OQ-1, drift:** reported, never repaired unasked. `up --recreate` makes nodes again from the
-  topology.
+  topology, and `up --prune` removes what the topology no longer has. Both ask first. A link whose subnets
+  changed gets a new network when every node on it is made again, and otherwise nothing is touched.
 - **OQ-2, macOS:** the unit tests run there once a week, and not on every push, because GitHub often has
   no runner. Labs on podman machine are untested.
 - **OQ-3, OQ-5, OQ-6:** open, and only matter for backends that do not exist.

@@ -48,7 +48,16 @@ impl Lab {
     /// The topology is renamed so that a test cannot touch a lab someone is using.
     fn new(engine: &str, example_name: &str) -> Lab {
         let dir = tempfile::tempdir().unwrap();
-        let text = example(&format!("{example_name}.toml"), engine);
+        let text = match example_name {
+            // demo.toml has a test already, and every lab has its own subnets.
+            "leftovers" => example("demo.toml", engine)
+                .replace("\"demo\"", "\"leftovers\"")
+                .replace("0.1.0/24", "97.1.0/24")
+                .replace("0.2.0/24", "97.2.0/24")
+                .replace(":1::/", ":971::/")
+                .replace(":2::/", ":972::/"),
+            name => example(&format!("{name}.toml"), engine),
+        };
         let text =
             text.replace(&format!("name = \"{example_name}\""), &format!("name = \"test-{example_name}\""));
         assert!(text.contains("\"test-"));
@@ -159,6 +168,45 @@ fn a_lab_is_closed_and_a_script_run_by_hand_is_adopted() {
     while ways(&lab, "pc1", "pc2") != ["r1 pc2"] {
         assert!(start.elapsed().as_secs() < 10, "{:?}", ways(&lab, "pc1", "pc2"));
     }
+}
+
+#[test]
+fn what_was_taken_out_of_the_topology_leaves_the_lab_too() {
+    let Some(engine) = engine() else { return };
+    let lab = Lab::new(&engine, "leftovers");
+    let up = |more: &[&str]| {
+        let out = lab.raw(&[&["up", lab.path()], more].concat());
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    lab.ok(&["up", lab.path()]);
+    lab.ok(&["remove", lab.path(), "pc2"]);
+
+    // `up` removes nothing, and says what would.
+    let (_, said) = up(&[]);
+    assert!(said.contains("pc2: is running but not in the topology"), "{said}");
+    assert!(said.contains("lab.toml --recreate r1 --prune"), "{said}");
+    let (went, said) = up(&["--prune"]);
+    assert!(!went && said.contains("--yes"), "{said}");
+    let (went, said) = up(&["--recreate", "r1", "--prune", "--yes"]);
+    assert!(went, "{said}");
+    assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
+
+    // A network is only made again with everyone who is on it, and otherwise nothing is touched.
+    let n = if engine == "docker" {
+        ["10.197.3.0/24", "2001:db9:973::/64"]
+    } else {
+        ["10.97.3.0/24", "2001:db8:973::/64"]
+    };
+    lab.ok(&["set-link", lab.path(), "pc1-r1", "--subnet", n[0], "--subnet", n[1]]);
+    let (went, said) = up(&["--recreate", "r1", "--yes"]);
+    assert!(!went && said.contains("pc1, r1"), "{said}");
+    assert!(lab.exec("r1", &["true"]).status.success(), "r1 is still there");
+    let (_, said) = up(&[]);
+    assert!(said.contains("lab.toml --recreate pc1 r1\n"), "{said}");
+    let (went, said) = up(&["--recreate", "pc1", "r1", "--yes"]);
+    assert!(went, "{said}");
+    assert!(lab.ok(&["status", lab.path()]).contains("Matches the topology"));
+    lab.ok(&["check", lab.path(), "--wait", "10"]);
 }
 
 #[test]

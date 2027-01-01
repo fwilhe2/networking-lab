@@ -111,8 +111,23 @@ pub struct Drift {
     /// The node or link concerned.
     pub what: String,
     pub message: String,
-    /// It is a pulled cable: plugging it in mends it, and no node has to be made again.
-    pub unplugged: bool,
+    pub mend: Mend,
+}
+
+/// What makes a difference go away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mend {
+    /// Nothing but time: a node still asks for its addresses.
+    Wait,
+    /// It is a pulled cable. Someone pulled it, and [`Lab::plug`] puts it back.
+    Plug,
+    /// [`Lab::up`] makes or starts it.
+    Up,
+    /// [`Lab::recreate`], for the nodes that [`to_recreate`] names.
+    Recreate,
+    /// [`Lab::prune`] removes it.
+    Prune,
 }
 
 /// A container the lab did not make.
@@ -327,17 +342,46 @@ impl Lab {
         if let Some(n) = nodes.iter().find(|n| plan.node(n).is_none()) {
             return Err(EngineError(format!("no node called {n} in the topology")));
         }
-        self.check_plan(plan)?;
         if nodes.is_empty() {
+            self.check_plan(plan)?;
             self.down()?;
             return self.bring_up(plan, &Seen::default());
         }
-        let mut seen = self.observe()?;
-        for n in seen.nodes.iter().filter(|n| nodes.contains(&n.name)) {
+        self.remake(plan, nodes, false)
+    }
+
+    /// Removes what the plan no longer has, as [`leftovers`] lists it, makes the named nodes again
+    /// and brings the lab up. A network that a node which stays is still on is left.
+    pub fn prune(&self, plan: &Plan, again: &[String]) -> Result {
+        if let Some(n) = again.iter().find(|n| plan.node(n).is_none()) {
+            return Err(EngineError(format!("no node called {n} in the topology")));
+        }
+        self.remake(plan, again, true)
+    }
+
+    fn remake(&self, plan: &Plan, again: &[String], prune: bool) -> Result {
+        self.check_plan(plan)?;
+        let seen = self.observe()?;
+        let (gone, stays): (Vec<_>, Vec<_>) = seen
+            .nodes
+            .iter()
+            .cloned()
+            .partition(|n| again.contains(&n.name) || prune && plan.node(&n.name).is_none());
+        let (free, kept): (Vec<_>, Vec<_>) = seen.networks.iter().cloned().partition(|net| {
+            let unused = !stays.iter().any(|n| n.networks.contains(&net.name));
+            let named = again.iter().any(|n| planned_on(plan, net).any(|p| p == n));
+            unused && (prune && !is_planned(plan, net) || named && is_stale(plan, net))
+        });
+        let rest = Seen { nodes: stays, networks: kept };
+        // Nothing is removed that could not be made again.
+        refuse_stale(plan, &rest)?;
+        for n in &gone {
             self.engine.run(&strings(&["rm", "-f", &n.container]), QUICK)?;
         }
-        seen.nodes.retain(|n| !nodes.contains(&n.name));
-        self.bring_up(plan, &seen)
+        for n in &free {
+            self.engine.run(&strings(&["network", "rm", &n.name]), QUICK)?;
+        }
+        self.bring_up(plan, &rest)
     }
 
     fn check_plan(&self, plan: &Plan) -> Result<Vec<Step>> {
@@ -356,6 +400,7 @@ impl Lab {
         let find = |name: &str| seen.nodes.iter().find(|n| n.container == name);
 
         // All the refusals come before the first change.
+        refuse_stale(plan, seen)?;
         for step in &steps {
             let (what, name) = match &step.role {
                 Role::CreateNetwork(n) if !has_network(n) => ("network", n),
@@ -749,57 +794,118 @@ fn in_state(plan: &Plan, seen: &Seen, is: impl Fn(&SeenInterface) -> bool) -> BT
     ends.filter(|(n, i)| there(&n.name, &i.name)).map(|(n, i)| (i.link.clone(), n.name.clone())).collect()
 }
 
+fn is_planned(plan: &Plan, net: &SeenNetwork) -> bool {
+    plan.networks.iter().any(|n| network_name(&plan.lab, &n.name) == net.name)
+}
+
+/// Whether a network was made for other subnets than the plan says.
+fn is_stale(plan: &Plan, net: &SeenNetwork) -> bool {
+    let planned = plan.networks.iter().find(|n| network_name(&plan.lab, &n.name) == net.name);
+    planned.is_some_and(|n| subnets_label(n) != net.subnets)
+}
+
+/// The nodes the plan puts on a network.
+fn planned_on<'a>(plan: &'a Plan, net: &'a SeenNetwork) -> impl Iterator<Item = &'a String> {
+    let on = |n: &&PlanNode| n.interfaces.iter().any(|i| network_name(&plan.lab, &i.link) == net.name);
+    plan.nodes.iter().filter(on).map(|n| &n.name)
+}
+
+/// The nodes that are on a network, or that the plan puts there.
+fn all_on(plan: &Plan, seen: &Seen, net: &SeenNetwork) -> BTreeSet<String> {
+    let there = seen.nodes.iter().filter(|n| n.networks.contains(&net.name)).map(|n| &n.name);
+    there.chain(planned_on(plan, net)).cloned().collect()
+}
+
+/// No engine puts a node on a network that lacks its subnet.
+fn refuse_stale(plan: &Plan, seen: &Seen) -> Result {
+    let stale = seen.networks.iter().filter(|net| is_stale(plan, net));
+    for net in stale {
+        if planned_on(plan, net).any(|n| seen.node(n).is_none()) {
+            let all: Vec<_> = all_on(plan, seen, net).into_iter().collect();
+            return Err(EngineError(format!(
+                "the subnets of {} have changed, and its network can only be replaced together with every node \
+                 on it: {}",
+                net.link,
+                all.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The engine's names for what the plan no longer has and nothing that stays is using: first
+/// containers, then networks. `again` are the nodes that are made again at the same time.
+pub fn leftovers(plan: &Plan, seen: &Seen, again: &[String]) -> Vec<String> {
+    let (gone, stays): (Vec<_>, Vec<_>) = seen.nodes.iter().partition(|n| plan.node(&n.name).is_none());
+    let used =
+        |net: &SeenNetwork| stays.iter().any(|n| !again.contains(&n.name) && n.networks.contains(&net.name));
+    let networks = seen.networks.iter().filter(|n| !is_planned(plan, n) && !used(n));
+    gone.iter().map(|n| n.container.clone()).chain(networks.map(|n| n.name.clone())).collect()
+}
+
+/// The nodes to make again so that the lab is as planned.
+pub fn to_recreate(plan: &Plan, seen: &Seen) -> BTreeSet<String> {
+    let changed = drift(plan, seen).into_iter().filter(|d| d.mend == Mend::Recreate).map(|d| d.what);
+    let stale = seen.networks.iter().filter(|net| is_stale(plan, net));
+    let all = changed.chain(stale.flat_map(|net| all_on(plan, seen, net)));
+    all.filter(|n| plan.node(n).is_some()).collect()
+}
+
 /// Where reality differs from the plan.
 pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
     let mut out = Vec::new();
-    let mut say = |what: &str, message: String| {
-        out.push(Drift { what: what.to_string(), message, unplugged: false });
+    let mut say = |what: &str, mend: Mend, message: String| {
+        out.push(Drift { what: what.to_string(), message, mend });
     };
 
     for net in &plan.networks {
         let name = network_name(&plan.lab, &net.name);
         match seen.networks.iter().find(|n| n.name == name) {
-            None => say(&net.name, "not there".into()),
+            None => say(&net.name, Mend::Up, "not there".into()),
             Some(n) if n.subnets != subnets_label(net) => {
-                say(&net.name, format!("made for {}, the topology says {}", n.subnets, subnets_label(net)));
+                say(
+                    &net.name,
+                    Mend::Recreate,
+                    format!("made for {}, the topology says {}", n.subnets, subnets_label(net)),
+                );
             }
             Some(_) => {}
         }
     }
     for net in &seen.networks {
-        if !plan.networks.iter().any(|n| network_name(&plan.lab, &n.name) == net.name) {
-            say(&net.link, "is there but not in the topology".into());
+        if !is_planned(plan, net) {
+            say(&net.link, Mend::Prune, "is there but not in the topology".into());
         }
     }
 
     for node in &plan.nodes {
         let what = &node.name;
         let Some(n) = seen.node(what) else {
-            say(what, "not there".into());
+            say(what, Mend::Up, "not there".into());
             continue;
         };
         if !n.is_running() {
-            say(what, format!("{} ({})", n.status, n.exit_code));
+            say(what, Mend::Up, format!("{} ({})", n.status, n.exit_code));
         }
         if n.digest != node_digest(node) {
-            say(what, "the topology has changed since it was made".into());
+            say(what, Mend::Recreate, "the topology has changed since it was made".into());
         }
         if n.image != node.image && !n.image.ends_with(&format!("/{}", node.image)) {
-            say(what, format!("runs {}, the topology says {}", n.image, node.image));
+            say(what, Mend::Recreate, format!("runs {}, the topology says {}", n.image, node.image));
         }
         let wanted: BTreeSet<_> = node.interfaces.iter().map(|i| network_name(&plan.lab, &i.link)).collect();
         for missing in wanted.difference(&n.networks) {
-            say(what, format!("not attached to {missing}"));
+            say(what, Mend::Recreate, format!("not attached to {missing}"));
         }
         for extra in n.networks.difference(&wanted).filter(|n| *n != "none") {
-            say(what, format!("attached to {extra}, which the topology does not say"));
+            say(what, Mend::Recreate, format!("attached to {extra}, which the topology does not say"));
         }
         let wanted: BTreeSet<String> = host_lines(plan, what).into_iter().collect();
         let other = n.hosts.iter().flat_map(|h| wanted.symmetric_difference(h));
         let other: BTreeSet<&str> = other.filter_map(|l| l.split(' ').nth(1)).collect();
         if !other.is_empty() {
             let list = other.into_iter().collect::<Vec<_>>().join(", ");
-            say(what, format!("its /etc/hosts is out of date for {list}"));
+            say(what, Mend::Up, format!("its /etc/hosts is out of date for {list}"));
         }
         let Some(interfaces) = &n.interfaces else { continue };
         for i in &node.interfaces {
@@ -821,7 +927,7 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
                     } else {
                         is.to_string()
                     };
-                    say(what, format!("{} is {is}, the plan says {plan}", i.name));
+                    say(what, Mend::Recreate, format!("{} is {is}, the plan says {plan}", i.name));
                 }
             }
             let has = there.map_or(&none, |s| &s.addresses);
@@ -835,24 +941,28 @@ pub fn drift(plan: &Plan, seen: &Seen) -> Vec<Drift> {
                     // announces.
                     Some(a) if client && there.iter().any(|t| t.addr() == a.addr()) => {}
                     Some(a) if client && there.is_empty() => {
-                        say(what, format!("{} was not given {a} yet", i.name));
+                        say(what, Mend::Wait, format!("{} was not given {a} yet", i.name));
                     }
-                    Some(a) if there.is_empty() => say(what, format!("{} lost its address {a}", i.name)),
-                    Some(a) => say(what, format!("{} has {list}, the plan says {a}", i.name)),
+                    Some(a) if there.is_empty() => {
+                        say(what, Mend::Recreate, format!("{} lost its address {a}", i.name))
+                    }
+                    Some(a) => say(what, Mend::Recreate, format!("{} has {list}, the plan says {a}", i.name)),
                     None if there.is_empty() => {}
-                    None => say(what, format!("{} has {list}, the plan says no {family}", i.name)),
+                    None => {
+                        say(what, Mend::Recreate, format!("{} has {list}, the plan says no {family}", i.name))
+                    }
                 }
             }
         }
     }
     for n in &seen.nodes {
         if plan.node(&n.name).is_none() {
-            say(&n.name, format!("is {} but not in the topology", n.status));
+            say(&n.name, Mend::Prune, format!("is {} but not in the topology", n.status));
         }
     }
     out.extend(unplugged(plan, seen).into_iter().map(|(link, node)| {
         let interface = plan.node(&node).and_then(|n| n.interface_on(&link)).map_or("", |i| &i.name);
-        Drift { message: format!("{interface} is unplugged from {link}"), what: node, unplugged: true }
+        Drift { message: format!("{interface} is unplugged from {link}"), what: node, mend: Mend::Plug }
     }));
     out
 }
@@ -1083,7 +1193,7 @@ mod tests {
     fn up_tells_a_running_node_who_is_new_and_changes_nothing_else_in_it() {
         let dir = tempfile::tempdir().unwrap();
         put_r1(dir.path(), "running", "x");
-        put_network(dir.path(), "pc1-r1", "10.0.1.0/24", true);
+        put_network(dir.path(), "pc1-r1", "10.0.1.0/24,2001:db8:1::/64", true);
         let more = plan(&DEMO.replace("pc2", "server").parse().unwrap());
         lab(dir.path()).up(&more).unwrap();
         let done = changes(dir.path());
@@ -1122,7 +1232,7 @@ mod tests {
     fn up_leaves_a_running_node_alone_and_revives_a_stopped_one() {
         let dir = tempfile::tempdir().unwrap();
         put_r1(dir.path(), "running", "x");
-        put_network(dir.path(), "pc1-r1", "10.0.1.0/24", true);
+        put_network(dir.path(), "pc1-r1", "10.0.1.0/24,2001:db8:1::/64", true);
         let l = lab(dir.path());
         l.up(&demo()).unwrap();
         let done = changes(dir.path());
@@ -1202,6 +1312,87 @@ mod tests {
         assert!(lab(tempfile::tempdir().unwrap().path()).recreate(&demo(), &["zz".into()]).is_err());
     }
 
+    fn removals(dir: &Path) -> Vec<String> {
+        let gone = |c: &String| c.starts_with("rm ") || c.starts_with("network rm ");
+        changes(dir).into_iter().filter(gone).collect()
+    }
+
+    /// demo.toml without the cable from r1 to pc2.
+    fn without_a_cable() -> Plan {
+        plan(
+            &"name='demo'\n[nodes]\npc1={}\nr1={kind='router'}\npc2={}\n\
+              [[links]]\nsubnet=['10.0.1.0/24','2001:db8:1::/64']\nmembers=['pc1','r1']"
+                .parse()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn prune_removes_what_the_plan_does_not_have() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "pc1-r1", "", true);
+        let p = plan(&"name='demo'\n[nodes]\npc1={}".parse().unwrap());
+        let l = lab(dir.path());
+        assert_eq!(leftovers(&p, &l.observe().unwrap(), &[]), ["demo-r1", "demo-pc1-r1"]);
+        l.up(&p).unwrap();
+        assert!(removals(dir.path()).is_empty(), "nobody asked");
+        l.prune(&p, &[]).unwrap();
+        assert_eq!(removals(dir.path()), ["rm -f demo-r1", "network rm demo-pc1-r1"]);
+    }
+
+    #[test]
+    fn prune_leaves_a_network_that_a_node_which_stays_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "r1-pc2", "", true);
+        let (l, p) = (lab(dir.path()), without_a_cable());
+        let seen = l.observe().unwrap();
+        assert!(leftovers(&p, &seen, &[]).is_empty());
+        assert!(to_recreate(&p, &seen).contains("r1"));
+        l.prune(&p, &[]).unwrap();
+        assert!(removals(dir.path()).is_empty());
+        // Made again it is no longer on it.
+        let r1 = ["r1".to_string()];
+        assert_eq!(leftovers(&p, &seen, &r1), ["demo-r1-pc2"]);
+        l.prune(&p, &r1).unwrap();
+        assert_eq!(removals(dir.path()), ["rm -f demo-r1", "network rm demo-r1-pc2"]);
+    }
+
+    #[test]
+    fn a_network_with_other_subnets_is_replaced_with_all_that_is_on_it_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "running", "x");
+        put_network(dir.path(), "pc1-r1", "10.99.0.0/24", true);
+        let l = lab(dir.path());
+        assert!(to_recreate(&demo(), &l.observe().unwrap()).contains("r1"));
+        for refused in [l.up(&demo()), l.recreate(&demo(), &["pc1".into()])] {
+            let e = refused.unwrap_err().to_string();
+            assert!(e.contains("subnets of pc1-r1 have changed") && e.contains("pc1, r1"), "{e}");
+        }
+        assert!(changes(dir.path()).iter().all(|c| c.starts_with("exec")), "{:?}", changes(dir.path()));
+        l.recreate(&demo(), &["r1".into()]).unwrap();
+        assert_eq!(removals(dir.path()), ["rm -f demo-r1", "network rm demo-pc1-r1"]);
+        let made = |c: &String| c.starts_with("network create") && c.ends_with("demo-pc1-r1");
+        assert!(changes(dir.path()).iter().any(made));
+    }
+
+    #[test]
+    fn each_difference_says_what_mends_it() {
+        let dir = tempfile::tempdir().unwrap();
+        put_r1(dir.path(), "exited", "old");
+        put_network(dir.path(), "old", "", true);
+        let seen = lab(dir.path()).observe().unwrap();
+        let drift = drift(&demo(), &seen);
+        let mend = |what: &str, text: &str| {
+            drift.iter().find(|d| d.what == what && d.message.contains(text)).map(|d| d.mend)
+        };
+        assert_eq!(mend("pc1", "not there"), Some(Mend::Up));
+        assert_eq!(mend("r1", "exited"), Some(Mend::Up));
+        assert_eq!(mend("r1", "has changed"), Some(Mend::Recreate));
+        assert_eq!(mend("old", "not in the topology"), Some(Mend::Prune));
+    }
+
     #[test]
     fn down_removes_what_carries_the_label_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -1254,7 +1445,7 @@ mod tests {
         assert_eq!(interfaces.iter().map(|i| i.up).collect::<Vec<_>>(), [true, false]);
         let text = drift_text(&p, &seen);
         assert!(text.contains("r1: eth1 is unplugged from r1-pc2"), "{text}");
-        assert_eq!(drift(&p, &seen).iter().filter(|d| d.unplugged).count(), 1);
+        assert_eq!(drift(&p, &seen).iter().filter(|d| d.mend == Mend::Plug).count(), 1);
         assert_eq!(unplugged(&p, &seen), BTreeSet::from([("r1-pc2".to_string(), "r1".to_string())]));
         assert!(!text.contains("lost its address"), "the reason is said, not what follows from it: {text}");
     }

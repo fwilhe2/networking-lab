@@ -176,7 +176,7 @@ and IPv6-only hosts), `ipv6-core` (IPv4 across an IPv6-only link) and `internet`
 - **`up` prints every engine command it runs.** `render` prints them as a script that does the same by
   hand, and `status` recognises a lab started that way.
 - **`up` never changes a node that is running.** If you changed the topology, it says what differs, and
-  `up FILE --recreate NODE` makes that node again.
+  what to run: `up FILE --recreate NODE` makes that node again, and `--prune` removes what you took out.
 - **Nodes know each other by name:** `ping pc2` works from everywhere in the lab. The names are in
   `/etc/hosts`, on lines that end in `# lab`, and `up` keeps those up to date.
 - **Labs are closed off** from the internet and your own network, except through a link with

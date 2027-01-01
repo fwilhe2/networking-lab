@@ -12,8 +12,8 @@ pub mod render;
 pub use capture::Capture;
 pub use engine::{CommandObserver, Engine, EngineError, Output, Record};
 pub use lab::{
-    Drift, Event, Foreign, Lab, Reach, Seen, SeenInterface, SeenNetwork, SeenNode, Watch, asking, closed,
-    drift, settles, unplugged,
+    Drift, Event, Foreign, Lab, Mend, Reach, Seen, SeenInterface, SeenNetwork, SeenNode, Watch, asking,
+    closed, drift, leftovers, settles, to_recreate, unplugged,
 };
 pub use path::{Hop, Path};
 pub use render::{Artifact, Flavor, Step, render};

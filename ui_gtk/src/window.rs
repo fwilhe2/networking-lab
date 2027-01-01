@@ -18,7 +18,9 @@ use libadwaita::gtk::{self, gdk, gio, glib};
 use networking_lab_core::{
     App, Command, Edit, Frame, Kind, Level, Observer, Position, Topology, Traffic, edit, layout,
 };
-use networking_lab_engine::{self as engine, Reach, Seen, closed, drift, render, settles, unplugged};
+use networking_lab_engine::{
+    self as engine, Mend, Reach, Seen, closed, drift, leftovers, render, settles, unplugged,
+};
 
 use adw::prelude::*;
 
@@ -295,7 +297,8 @@ impl Ui {
 
         let differs = seen.as_ref().filter(|_| there && idle && errors.is_empty());
         // A pulled cable was pulled by someone, and the drawing shows it.
-        let differs = differs.map_or(0, |s| drift(&scene.plan, s).iter().filter(|d| !d.unplugged).count());
+        let differs =
+            differs.map_or(0, |s| drift(&scene.plan, s).iter().filter(|d| d.mend != Mend::Plug).count());
         if let Some(first) = errors.first() {
             self.banner.set_title(&first.message);
             self.banner.set_button_label((errors.len() > 1).then_some("Show All"));
@@ -716,6 +719,12 @@ impl Ui {
         self.work("Starting over…", "The Lab Did Not Start", Box::pin(up));
     }
 
+    fn prune(self: &Rc<Self>) {
+        let (ui, plan) = (self.clone(), self.app.plan());
+        let prune = async move { ui.runner.ask(&plan.lab.clone(), move |l| l.prune(&plan, &[])).await };
+        self.work("Removing leftovers…", "The Leftovers Were Not Removed", Box::pin(prune));
+    }
+
     async fn stop(self: Rc<Self>) {
         let name = self.app.topology().name;
         let body = "Its containers and networks are removed, with everything changed inside them. The drawing stays.";
@@ -737,12 +746,20 @@ impl Ui {
         let list: Vec<_> =
             drift(&self.app.plan(), &seen).iter().map(|d| format!("{}: {}", d.what, d.message)).collect();
         let body = format!(
-            "{}\n\nStarting what is missing leaves running nodes as they are. Starting over makes the whole lab \
+            "{}\n\nStarting what is missing leaves running nodes as they are. Removing leftovers takes away what is no \
+             longer in the drawing and not in use. Starting over makes the whole lab \
              again from the drawing, and loses what was changed inside it.",
             list.join("\n")
         );
         let dialog = adw::AlertDialog::new(Some("The Lab Differs From the Drawing"), Some(&body));
-        dialog.add_responses(&[("cancel", "_Cancel"), ("over", "Start _Over"), ("up", "Start _Missing")]);
+        dialog.add_responses(&[
+            ("cancel", "_Cancel"),
+            ("over", "Start _Over"),
+            ("prune", "Remove _Leftovers"),
+            ("up", "Start _Missing"),
+        ]);
+        dialog.set_response_appearance("prune", adw::ResponseAppearance::Destructive);
+        dialog.set_response_enabled("prune", !leftovers(&self.app.plan(), &seen, &[]).is_empty());
         dialog.set_response_appearance("over", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("up", adw::ResponseAppearance::Suggested);
         let runs = |n: &str| seen.node(n).is_some_and(|n| n.is_running());
@@ -750,6 +767,7 @@ impl Ui {
         dialog.set_close_response("cancel");
         match dialog.choose_future(Some(&self.window)).await.as_str() {
             "over" => self.start_over(),
+            "prune" => self.prune(),
             "up" => self.start(),
             _ => {}
         }

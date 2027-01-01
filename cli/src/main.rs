@@ -21,7 +21,9 @@ use networking_lab_core::{
     App, Command as Verb, Dhcp, Edit, Family, Journey, Kind, LinkChange, NodeChange, Plan, Position, Route,
     Routing, Traffic, third_party,
 };
-use networking_lab_engine::{CommandObserver, Engine, Flavor, Lab, Record, asking, drift, engine, render};
+use networking_lab_engine::{
+    CommandObserver, Engine, Flavor, Lab, Mend, Record, asking, drift, engine, leftovers, render, to_recreate,
+};
 use serde_json::json;
 
 type Error = Box<dyn std::error::Error>;
@@ -193,6 +195,9 @@ enum Command {
         /// Remove these nodes and make them again; all of them if none are named
         #[arg(long, value_name = "NODE", num_args = 0..)]
         recreate: Option<Vec<String>>,
+        /// Remove the containers and networks that the topology no longer has
+        #[arg(long)]
+        prune: bool,
         /// Do not ask before removing
         #[arg(short, long)]
         yes: bool,
@@ -680,7 +685,7 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             };
             print(&script(&good_plan(file)?, &name, flavor)?);
         }
-        Command::Up { file, dry_run, recreate, yes } => {
+        Command::Up { file, dry_run, recreate, prune, yes } => {
             let plan = good_plan(file)?;
             let engine = find_engine(cli)?;
             if *dry_run {
@@ -688,13 +693,23 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             let lab = Lab::new(engine, &plan.lab);
-            match recreate {
-                None => lab.up(&plan)?,
-                Some(nodes) => {
-                    let what = if nodes.is_empty() { "every node".to_string() } else { nodes.join(", ") };
-                    confirm(&format!("Remove {what} in lab {} and make it again?", lab.name()), *yes)?;
-                    lab.recreate(&plan, nodes)?;
+            if let Some(nodes) = recreate {
+                let what = if nodes.is_empty() { "every node".to_string() } else { nodes.join(", ") };
+                confirm(&format!("Remove {what} in lab {} and make it again?", lab.name()), *yes)?;
+            }
+            match recreate.as_deref() {
+                // It starts from nothing, so nothing is left over.
+                Some([]) => lab.recreate(&plan, &[])?,
+                again if *prune => {
+                    let again = again.unwrap_or_default();
+                    let old = leftovers(&plan, &lab.observe()?, again);
+                    if !old.is_empty() {
+                        confirm(&format!("Remove {}, no longer in the topology?", old.join(", ")), *yes)?;
+                    }
+                    lab.prune(&plan, again)?;
                 }
+                Some(nodes) => lab.recreate(&plan, nodes)?,
+                None => lab.up(&plan)?,
             }
             let mut seen = lab.observe()?;
             // Whoever asks for its addresses has them in a few seconds, or never.
@@ -715,7 +730,17 @@ fn run(cli: &Cli) -> Result<ExitCode> {
                     lab.engine().name()
                 );
                 drift.iter().for_each(|d| eprintln!("  {}: {}", d.what, d.message));
-                eprintln!("`up --recreate NODE` makes one again from the topology.");
+                let again: Vec<_> = to_recreate(&plan, &seen).into_iter().collect();
+                let mut options = String::new();
+                if !again.is_empty() {
+                    options += &format!(" --recreate {}", again.join(" "));
+                }
+                if drift.iter().any(|d| d.mend == Mend::Prune) {
+                    options += " --prune";
+                }
+                if !options.is_empty() {
+                    eprintln!("To change that: networking-lab up {}{options}", file.display());
+                }
             }
         }
         Command::Down { lab, yes } => {
