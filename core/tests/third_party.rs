@@ -38,9 +38,17 @@ const ALLOWED: &[&str] = &["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT"
 /// Files under a licence other than ours that are in nothing we ship.
 const NOT_SHIPPED: &[&str] = &["LICENSES/"];
 
-/// Our own files under a licence other than the programs' on purpose. The AppStream metainfo is
-/// CC0 because the format asks for a permissive `metadata_license`.
-const OURS_OTHERWISE: &[&str] = &["ui_gtk/data/io.github.fwilhe2.NetworkingLab.metainfo.xml"];
+/// Our own files under a licence other than the programs', by how their paths begin (`doc/third-party.md`
+/// says why). One of them under any other licence, the programs' included, is a mistake.
+const OURS_OTHERWISE: &[(&str, &str)] = &[
+    (".claude/skills/", "CC-BY-4.0"),
+    ("CLAUDE.md", "CC-BY-4.0"),
+    ("README.md", "CC-BY-4.0"),
+    ("doc/", "CC-BY-4.0"),
+    ("examples/", "MIT"),
+    ("issues/", "CC-BY-4.0"),
+    ("ui_gtk/data/io.github.fwilhe2.NetworkingLab.metainfo.xml", "CC0-1.0"),
+];
 
 /// A component Cargo does not know about.
 struct Extra {
@@ -133,9 +141,14 @@ fn everything_reuse_says_is_not_ours_is_on_the_list_or_never_shipped() {
     let claimed: BTreeSet<&str> = EXTRAS.iter().flat_map(|e| e.paths.iter().copied()).collect();
     let mut unaccounted = Vec::new();
     for (path, licence) in &claims {
+        if let Some((_, meant)) = OURS_OTHERWISE.iter().find(|(p, _)| path.starts_with(p)) {
+            if licence != meant {
+                unaccounted.push(format!("{path} ({licence}, and meant to be {meant})"));
+            }
+            continue;
+        }
         if licence == "GPL-3.0-or-later"
             || path == OUT
-            || OURS_OTHERWISE.iter().any(|p| path.starts_with(p))
             || NOT_SHIPPED.iter().any(|p| path.starts_with(p))
             || claimed.contains(path.as_str())
         {
@@ -146,7 +159,7 @@ fn everything_reuse_says_is_not_ours_is_on_the_list_or_never_shipped() {
     assert!(
         unaccounted.is_empty(),
         "under a licence other than ours, and neither on the third-party list (EXTRAS in \
-         core/tests/third_party.rs) nor on NOT_SHIPPED:\n  {}",
+         core/tests/third_party.rs) nor on OURS_OTHERWISE or NOT_SHIPPED:\n  {}",
         unaccounted.join("\n  ")
     );
     // And every path an extra claims is still one REUSE knows, so a claim cannot go stale.

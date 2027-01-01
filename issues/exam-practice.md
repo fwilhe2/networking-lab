@@ -1,7 +1,7 @@
 <!--
 SPDX-FileCopyrightText: 2027 Florian Wilhelm
 
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: CC-BY-4.0
 -->
 
 # The exam practice has port security, DHCP snooping and a DHCP relay

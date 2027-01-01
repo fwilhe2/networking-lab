@@ -221,5 +221,6 @@ NETWORKING_LAB_TEST_ENGINE=podman cargo test --test engine    # real labs
 
 ## License
 
-GPL-3.0-or-later. `networking-lab licences` shows what it is built from, and
-[doc/third-party.md](doc/third-party.md) how that is kept in check.
+The code is GPL-3.0-or-later. What is in `examples/` is MIT, so a lab you start from one is yours and owes
+only a credit. Texts and pictures are CC-BY-4.0. `networking-lab licences` shows what the programs are built
+from, and [doc/third-party.md](doc/third-party.md) how that is kept in check.

@@ -56,7 +56,7 @@ lines and ask for a go-ahead before writing the file.
 <!--
 SPDX-FileCopyrightText: <year> Florian Wilhelm
 
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: CC-BY-4.0
 -->
 
 # <Title: what will be true when it is done>

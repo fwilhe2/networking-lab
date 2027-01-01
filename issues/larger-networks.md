@@ -1,7 +1,7 @@
 <!--
 SPDX-FileCopyrightText: 2027 Florian Wilhelm
 
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: CC-BY-4.0
 -->
 
 # There are networks to explore that look like real ones

@@ -1,7 +1,7 @@
 <!--
 SPDX-FileCopyrightText: 2026 Florian Wilhelm
 
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: CC-BY-4.0
 -->
 
 # What others made
@@ -11,6 +11,18 @@ nothing arrives unseen. It follows `fwilhe2/grind`.
 
 The list, its test and the About page are adapted from there, where they are AGPL-3.0-or-later. Florian
 Wilhelm holds the copyright and grants them here under GPL-3.0-or-later.
+
+## What is ours
+
+| What | Licence | Why |
+|---|---|---|
+| Code, with its scripts, tests and workflows | GPL-3.0-or-later | |
+| `examples/` | MIT | People start their own labs from these, and owe only a credit |
+| `doc/`, `issues/`, `README.md`, `CLAUDE.md`, `.claude/skills/` | CC-BY-4.0 | Texts and pictures are quoted and translated, which a licence for programs does not fit |
+| The window's AppStream metadata | CC0-1.0 | The format asks for a permissive one |
+
+Each file says which, or `REUSE.toml` does for it. `OURS_OTHERWISE` in `core/tests/third_party.rs` holds them
+to this table.
 
 ## The list
 

@@ -1,7 +1,7 @@
 <!--
 SPDX-FileCopyrightText: 2027 Florian Wilhelm
 
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: CC-BY-4.0
 -->
 
 # Anyone can check where an image or a package was built

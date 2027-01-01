@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Florian Wilhelm
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 #
 # examples/sample.sh [DIR]: draw a lab with every command, and run it if ENGINE is set.
 #
