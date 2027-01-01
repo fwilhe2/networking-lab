@@ -197,7 +197,7 @@ answers of Routing. Traffic last. With a third view, the switch at the top is wo
 - The drawing uses libadwaita's blue, not the accent colour of the system.
 - The window is at least 560 pixels wide.
 - Never tried: building and pulling images from the window, packets in the window on docker, and
-  `scripts/install.sh`.
+  `scripts/install.sh` ([issue](../../issues/checks-by-hand.md)).
 - Images are pulled and built without progress in the window. It shows which command runs.
 
 ## Verification

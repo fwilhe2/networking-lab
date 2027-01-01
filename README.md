@@ -216,8 +216,8 @@ scripts/check.sh                                              # format, lints, t
 NETWORKING_LAB_TEST_ENGINE=podman cargo test --test engine    # real labs
 ```
 
-[`doc/design.md`](doc/design.md) has the reasons, what is decided but not done
-yet, and the known gaps.
+[`doc/design.md`](doc/design.md) has the reasons and the known gaps, and
+[`issues/`](issues) what is still to do, one file each.
 
 ## License
 
