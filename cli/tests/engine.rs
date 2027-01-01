@@ -353,6 +353,18 @@ fn a_second_gateway_takes_over() {
     lab.ok(&["up", lab.path()]);
     lab.ok(&["check", lab.path(), "--wait", "40"]);
     until(&lab, "pc", "web", "r1 r3 web");
+    // One leads, for both IP versions. Both have the shared address, so none may look for duplicates: the
+    // one that finds the other has no address to send from, cannot say that it leads, and both do.
+    for (router, state) in [("r1", "Master"), ("r2", "Backup")] {
+        for carrier in ["vrrp4", "vrrp6"] {
+            let addresses =
+                lab.ok(&["exec", lab.path(), router, "ip", "-6", "-o", "address", "show", carrier]);
+            assert!(addresses.lines().all(|l| l.contains(" nodad")), "{router}: {addresses}");
+        }
+        let vrrp = lab.ok(&["exec", lab.path(), router, "vtysh", "-c", "show vrrp"]);
+        let states: Vec<_> = vrrp.lines().filter(|l| l.trim_start().starts_with("Status")).collect();
+        assert!(states.len() == 2 && states.iter().all(|l| l.contains(state)), "{router}: {states:?}");
+    }
     // By the shared MAC address, and not by the router's own.
     let known = lab.exec("pc", &["ip", "neigh"]).stdout;
     let known = String::from_utf8_lossy(&known);
