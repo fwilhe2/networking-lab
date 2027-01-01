@@ -429,13 +429,10 @@ does it removes the line here.
   `examples/` becomes MIT, so that a lab somebody starts from an example owes only a credit.
 - **Attestation:** yes, so that anyone can check where something was built. Images when they are published,
   packages when they are released.
-- **Rust version:** fixed in `rust-toolchain.toml` and moved by Dependabot, so that a new lint cannot fail a
-  change that did not cause it.
 - **Exam practice:** what Debian can do, which is port security, DHCP snooping and a DHCP relay. Rapid
   spanning tree (`mstpd` is not in Debian) and LACP (needs cables without the engine's bridge) stay missing.
 - **Names of others:** "Cisco" and "CCNA" go. The guide is renamed and speaks of networking exams in general,
   and the README, `CLAUDE.md` and the note about trademarks follow.
-- **`PUSH_TOKEN` for Dependabot:** the maintainer creates it ([third-party.md](third-party.md)).
 
 **What comes first** of phase 4 is the larger networks: they need nothing new and teach the most. There is
 **no release yet**; packages stay CI artifacts.

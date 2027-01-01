@@ -20,3 +20,8 @@ updates:
       actions:
         applies-to: version-updates
         update-types: [minor, patch]
+  # rust-toolchain.toml.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly

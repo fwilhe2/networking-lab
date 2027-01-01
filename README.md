@@ -75,7 +75,7 @@ the [GitHub CLI](https://cli.github.com), logged in. There are no releases yet.
 To build it yourself, you need
 
 - Linux. macOS is meant to work, but no lab has been run there yet.
-- current stable [Rust](https://rustup.rs)
+- [Rust](https://rustup.rs), through rustup, which installs the version in `rust-toolchain.toml`
 - podman, or docker 28 or later. Rootless podman works and needs no socket or service.
 
 On Debian, Ubuntu and Fedora, `scripts/install-deps.sh` installs all of it, and what the GNOME

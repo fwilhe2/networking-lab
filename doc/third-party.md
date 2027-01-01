@@ -37,10 +37,11 @@ out of date the test fails **and writes the new one**. So after a dependency has
 Licences go on `ALLOWED` once someone has checked that they may be combined with
 GPL-3.0-or-later. An advisory that has to stay goes into `deny.toml` with the reason.
 
-GitHub's actions are named by commit, because a tag can be moved. Dependabot moves them, and the
-crates, once a week. Its pull requests need a new list too: a workflow commits it, for which
-Dependabot's secrets need a `PUSH_TOKEN`: a fine-grained token for this repository only, with
-`Contents: read and write`. Without one, run `scripts/third-party.sh`.
+GitHub's actions are named by commit, because a tag can be moved. Dependabot moves them, the crates
+and the Rust version in `rust-toolchain.toml`, once a week. New crates need a new list too: a
+workflow commits it, with the `PUSH_TOKEN` among Dependabot's secrets. That is a fine-grained token
+for this repository only, with `Contents: read and write`. When it has expired, run
+`scripts/third-party.sh` and make a new one.
 
 ## What is not on the list
 
