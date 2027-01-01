@@ -862,7 +862,7 @@ pub(super) const COMPONENTS: &[Component] = &[
     },
     Component {
         name: "thiserror",
-        version: "2.0.24",
+        version: "2.0.30",
         licence: "MIT OR Apache-2.0",
         copyright: "By David Tolnay <dtolnay@gmail.com>",
         source: "https://github.com/dtolnay/thiserror",
@@ -871,7 +871,7 @@ pub(super) const COMPONENTS: &[Component] = &[
     },
     Component {
         name: "thiserror-impl",
-        version: "2.0.24",
+        version: "2.0.30",
         licence: "MIT OR Apache-2.0",
         copyright: "By David Tolnay <dtolnay@gmail.com>",
         source: "https://github.com/dtolnay/thiserror",
