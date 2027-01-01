@@ -82,6 +82,8 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - A container inherits network settings from its host, and may only read them. Fedora and Ubuntu differ, so
   what a program needs is set with `--sysctl` when the node is made.
 - FRR's daemons exit without `SYS_ADMIN`.
+- Ubuntu's AppArmor profiles go by a program's path, and hold in podman's containers too: tcpdump, vrrpd, ospfd.
+  What fails only in CI may be one of them. `sudo dmesg | grep DENIED` on the runner tells.
 - `nft` syntax and the like are only checked by the real-engine tests. Run them after changing `render.rs`.
 
 ## Working here

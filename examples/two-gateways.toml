@@ -12,6 +12,9 @@
 # FRR speaks VRRP but does not make the interfaces that carry the shared address, so /etc/vrrp.sh
 # does: one per IP version, each with the MAC address that the standard sets aside for the group. IPv6
 # looks for duplicates of an address before it uses it. Here there is one, on purpose, hence "nodad".
+#
+# If "show vrrp" says "Initialize", the host forbids vrrpd its work. Ubuntu 26.04 does, with podman:
+# doc/design.md, section 10, has the two lines that help.
 name = "two-gateways"
 
 [nodes]

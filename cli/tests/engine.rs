@@ -206,7 +206,7 @@ fn until(lab: &Lab, from: &str, to: &str, way: &str) {
 fn views(lab: &Lab, names: &str) -> String {
     // Not every node has vtysh, or runs all that it is asked about.
     let look = "ip address; ip neigh; ip route; ip -6 route; \
-        vtysh -c 'show vrrp' 2>&1; vtysh -c 'show ip ospf neighbor' 2>&1; cat /tmp/vrrpd.log 2>&1; true";
+        vtysh -c 'show vrrp' 2>&1; vtysh -c 'show ip ospf neighbor' 2>&1; cat /var/log/frr/vrrpd.log 2>&1; true";
     let names: std::collections::BTreeSet<_> = names.split_whitespace().collect();
     let view = |name: &&str| {
         let out = lab.exec(name, &["sh", "-c", look]);
@@ -366,9 +366,10 @@ fn hosts_ask_for_their_addresses_and_keep_them() {
 fn a_second_gateway_takes_over() {
     let Some(engine) = engine() else { return };
     let lab = Lab::new(&engine, "two-gateways");
-    // It says there why it does not take part.
+    // It says there why it does not take part. Ubuntu lets it write nowhere else.
     let text = std::fs::read_to_string(&lab.file).unwrap();
-    let logged = text.replace("vrrpd -d ", "vrrpd -d --log file:/tmp/vrrpd.log --log-level debugging ");
+    let logged =
+        text.replace("vrrpd -d ", "vrrpd -d --log file:/var/log/frr/vrrpd.log --log-level debugging ");
     assert_ne!(text, logged);
     std::fs::write(&lab.file, logged).unwrap();
     lab.ok(&["up", lab.path()]);

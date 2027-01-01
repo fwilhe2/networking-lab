@@ -438,6 +438,11 @@ so far (2027-01-01), and packages stay CI artifacts.
 - On Ubuntu with podman, a tcpdump on a quiet cable outlives the look at the packets until the next one comes
   by, because the host's AppArmor profile for tcpdump refuses signals from the container. It does nothing
   meanwhile.
+- On Ubuntu 26.04 with podman, the routers of `two-gateways.toml` never settle who leads, and both answer for the
+  shared address. The host's AppArmor profile for vrrpd holds in the container too, and lacks a permission that
+  vrrpd needs. `show vrrp` then says `Initialize`. Whoever owns the host can add it:
+  `echo 'capability net_raw,' | sudo tee /etc/apparmor.d/local/vrrpd`, and then
+  `sudo apparmor_parser --replace /etc/apparmor.d/vrrpd`.
 - Images from before DHCP lack dnsmasq and dhcpcd. The command that needs them says so, and
   `networking-lab build` or `podman pull` helps.
 - There is no NAT64, so IPv6-only nodes cannot reach IPv4-only ones.
