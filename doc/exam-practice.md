@@ -6,25 +6,21 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Practise for a networking exam
 
-For everyone who learns for the CCNA or an exam like it: what you can try here, on real protocols, and
-what you cannot.
+For everyone who learns for an exam about networks: what you can try here, on real protocols, and what you
+cannot.
 
-> This project is not affiliated with, sponsored by or endorsed by Cisco. "Cisco" and "CCNA" are its
-> trademarks, and are used here only to say what the exam is called. Everything below was written for this
-> project, from public standards and from trying it out. There are no exam questions here, and nobody who
-> has seen some should add them. What the exam asks is on the [vendor's own pages][exam]; go by those.
-
-[exam]: https://www.cisco.com/site/us/en/learn/training-certifications/certifications/enterprise/ccna/index.html
+Everything below was written for this project, from public standards and from trying it out. There are no exam
+questions here, and nobody who has seen some should add them. Each exam has a list of its topics; go by that.
 
 **The devices are Linux.** Switches are the kernel's bridge, routers run [FRR](https://frrouting.org).
 What travels over the cables is the same as anywhere, and so is the reasoning when it does not. The
 commands differ:
 
 - In a router's shell (`vtysh`), `show ip route`, `show ip ospf neighbor`, `configure terminal` and the like
-  look much as they do on other makers' routers.
+  look much as they do on many routers you can buy.
 - On a switch you type Linux commands. The [table below](#what-to-type-on-a-switch) says which.
 
-So learn here *why*, and practise the exam's own spelling on what its vendor offers for that.
+So learn here *why*, and practise the exam's own spelling on the devices or the simulator it is about.
 
 ## What there is
 

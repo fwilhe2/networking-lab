@@ -56,7 +56,7 @@ ui_gtk/   a shell, for GNOME; doc/shells/gtk.md says how it should feel
 - **A switch joins links into one LAN per VLAN** (`core/src/lan.rs`). Ask a `PlanInterface` for its `lan`, not
   its `link`, to know who hears whom. A subnet is written once per VLAN.
 - **Nothing from other makers.** Symbols, texts and exercises are drawn and written here, from public standards.
-  No exam questions, and "Cisco" or "CCNA" only where `doc/ccna-practice.md` says what it is not.
+  No exam questions, and no names of vendors or of their exams.
 
 ## Things that cost time
 

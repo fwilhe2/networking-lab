@@ -64,7 +64,7 @@ $ networking-lab packets examples/demo.toml pc1 ping -c1 pc2
 
 **New to IPv6?** [How networks mix IPv4 and IPv6](doc/ip-versions.md) explains it with labs to run.
 **Want to practise?** [The exercises](doc/exercises.md) are sixteen things to break and mend.
-**Learning for an exam** such as the CCNA? [What you can practise here](doc/ccna-practice.md), and what you cannot.
+**Learning for an exam?** [What you can practise here](doc/exam-practice.md), and what you cannot.
 
 ## Build and install
 

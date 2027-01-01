@@ -8,7 +8,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Problem
 
-`doc/ccna-practice.md` lists all three under "What there is not", although Debian has what they need.
+`doc/exam-practice.md` lists all three under "What there is not", although Debian has what they need.
 
 ## Proposal
 
