@@ -196,10 +196,13 @@ answers of Routing. Traffic last. With a third view, the switch at the top is wo
   600 bytes of each are read, and only the protocols of these labs.
 - The drawing uses libadwaita's blue, not the accent colour of the system.
 - The window is at least 560 pixels wide.
+- Never tried: building and pulling images from the window, packets in the window on docker, and
+  `scripts/install.sh`.
 - Images are pulled and built without progress in the window. It shows which command runs.
 
 ## Verification
 
 `cargo test -p networking-lab-gtk` needs no display: every command can be reached, no accelerator is
 bound twice, the pointer hits what is drawn, and two renders are the same byte for byte. How it looks is
-checked by looking: `--render-to` for the canvas, and the window itself under Xvfb.
+checked by looking: `--render-to` for the canvas, and the window itself under Xvfb. The maintainer has also
+used it on a real GNOME desktop, where it works well.

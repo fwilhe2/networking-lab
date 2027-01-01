@@ -385,12 +385,12 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 
 ### Phase 4 and later, each optional
 
-- More kinds of device than host, router and server (Caddy): a proxy or load balancer (Envoy), then
+- More kinds of device than host, router and server (Caddy): a proxy or load balancer (HAProxy), then
   LDAP (§5.5). A kind brings its image, a default configuration that can be edited like a
-  router's, and a drawing of its own. Images stay Debian stable; Envoy is not in Debian, so where its
-  package comes from has to be decided first.
+  router's, and a drawing of its own. Images stay Debian stable, which is why it is HAProxy and not Envoy:
+  Envoy is not in Debian.
 - A check that a server's service answers, not only the server.
-- Larger, realistic networks in `examples/`: a small company (office, server network, DMZ, way out), two
+- **First:** larger, realistic networks in `examples/`: a small company (office, server network, DMZ, way out), two
   sites joined over a provider, a data centre with leaves and spines, a home with a provider's router.
   Each says in a comment what it shows and what to break. Some wait for the kinds above.
 - App-owned wiring as an opt-in (§5.2): /31, link up/down, `tc netem`, capture.
@@ -418,6 +418,27 @@ docker**. Two engines from the start keep the dialect honest. nerdctl follows if
 - **OQ-14, where images are published:** `ghcr.io/fwilhe2`, by CI, once real labs have run on each
   architecture. `up` pulls what is missing and never replaces an image that is there. `build` makes the same
   images from the Containerfiles inside the program.
+
+### Decided, still to do
+
+Decided by the maintainer on 2027-01-01. Until a line is done, the repository is as it was before; whoever
+does it removes the line here.
+
+- **Licences:** split as in `fwilhe2/grind`. Code stays GPL-3.0-or-later, prose becomes CC-BY-4.0, and
+  `examples/` becomes MIT, so that a lab somebody starts from an example owes only a credit.
+- **Attestation:** yes, so that anyone can check where something was built. Images when they are published,
+  packages when they are released.
+- **macOS in CI:** weekly and by hand, not on every push, because GitHub often has no runner.
+- **Rust version:** fixed in `rust-toolchain.toml` and moved by Dependabot, so that a new lint cannot fail a
+  change that did not cause it.
+- **Exam practice:** what Debian can do, which is port security, DHCP snooping and a DHCP relay. Rapid
+  spanning tree (`mstpd` is not in Debian) and LACP (needs cables without the engine's bridge) stay missing.
+- **Names of others:** "Cisco" and "CCNA" go. The guide is renamed and speaks of networking exams in general,
+  and the README, `CLAUDE.md` and the note about trademarks follow.
+- **`PUSH_TOKEN` for Dependabot:** the maintainer creates it ([third-party.md](third-party.md)).
+
+**What comes first** of phase 4 is the larger networks: they need nothing new and teach the most. There is
+**no release yet**; packages stay CI artifacts.
 
 ## 10. Known gaps
 

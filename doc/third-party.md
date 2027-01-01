@@ -9,6 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Nearly every licence asks that its text goes along with each copy. This is how that is done, and how
 nothing arrives unseen. It follows `fwilhe2/grind`.
 
+The list, its test and the About page are adapted from there, where they are AGPL-3.0-or-later. Florian
+Wilhelm holds the copyright and grants them here under GPL-3.0-or-later.
+
 ## The list
 
 `networking_lab_core::third_party` has every crate that ends up in a program, and Rust's standard
@@ -36,7 +39,8 @@ GPL-3.0-or-later. An advisory that has to stay goes into `deny.toml` with the re
 
 GitHub's actions are named by commit, because a tag can be moved. Dependabot moves them, and the
 crates, once a week. Its pull requests need a new list too: a workflow commits it, for which
-Dependabot's secrets need a `PUSH_TOKEN`. Without one, run `scripts/third-party.sh`.
+Dependabot's secrets need a `PUSH_TOKEN`: a fine-grained token for this repository only, with
+`Contents: read and write`. Without one, run `scripts/third-party.sh`.
 
 ## What is not on the list
 
